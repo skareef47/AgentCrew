@@ -1,0 +1,14 @@
+INFO:     Started server process [12068]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:60936 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzI2NjUxNCwiZXhwIjoxNzk3ODcxMzE0LCJ0eXBlIjoiYWNjZXNzIn0.ODu2RK15wwl_pr73h6ZyinkjmWEz9y2MHmHunUOSVT4" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:60449 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzMwNzkwNCwiZXhwIjoxNzk3OTEyNzA0LCJ0eXBlIjoiYWNjZXNzIn0.zIwuTzzUkZZ-keJJ1D8LDS4vOvHvh3vUYd5_6GngfNQ" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:60975 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzI2NjUxNCwiZXhwIjoxNzk3ODcxMzE0LCJ0eXBlIjoiYWNjZXNzIn0.ODu2RK15wwl_pr73h6ZyinkjmWEz9y2MHmHunUOSVT4" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:56982 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzMwODM4OCwiZXhwIjoxNzk3OTEzMTg4LCJ0eXBlIjoiYWNjZXNzIn0.D-8vC2HF67w1TAdgOjT5eIWyYMqIfx671XXRqMSXamA" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:51485 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzI2NjUxNCwiZXhwIjoxNzk3ODcxMzE0LCJ0eXBlIjoiYWNjZXNzIn0.ODu2RK15wwl_pr73h6ZyinkjmWEz9y2MHmHunUOSVT4" [accepted]
+INFO:     connection open

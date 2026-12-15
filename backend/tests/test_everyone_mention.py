@@ -1,0 +1,109 @@
+"""@everyone mentions: one tag wakes every agent (or notifies people).
+
+Scope comes from the composer ("Who is @everyone for?"): people / agents /
+both. The backend expands it: agents-scope runs every linked agent (and
+auto-links unlinked ones via the mention path); people-scope notifies all
+other conversation members and never wakes agents.
+"""
+import asyncio
+import uuid
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.agents.llm import FakeLLMClient, set_fake_llm_client
+from app.models.agent import AgentRun
+from app.models.communication import ConversationMember
+from app.models.workspace import User, WorkspaceMember, WorkspaceRole
+
+from tests.test_agents import make_agent, make_channel, make_workspace, result
+
+
+async def _wait_runs(client, ws_id, count, timeout=15.0):
+    deadline = asyncio.get_event_loop().time() + timeout
+    last = []
+    while asyncio.get_event_loop().time() < deadline:
+        r = await client.get(f"/api/v1/workspaces/{ws_id}/agent-runs?limit=20")
+        assert r.status_code == 200, r.text
+        data = r.json()
+        items = data.get("items") if isinstance(data, dict) else data
+        last = [i for i in (items or []) if i["status"] in ("succeeded", "failed", "cancelled")]
+        if len(last) >= count:
+            return last[:count]
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"expected {count} finished runs, got {last}")
+
+
+@pytest.mark.asyncio
+async def test_everyone_both_wakes_all_agents(client):
+    ws = await make_workspace(client)
+    a1 = await make_agent(client, ws["id"], name="Alpha")
+    a2 = await make_agent(client, ws["id"], name="Beta")
+    channel = await make_channel(client, ws["id"])
+
+    set_fake_llm_client(FakeLLMClient([result("Alpha here."), result("Beta here.")]))
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages",
+        json={"body": "@everyone status update please", "everyone_scope": "both"},
+    )
+    assert r.status_code == 201, r.text
+
+    runs = await _wait_runs(client, ws["id"], 2)
+    assert {r["agent_id"] for r in runs} == {a1["id"], a2["id"]}
+    assert all(r["status"] == "succeeded" for r in runs)
+
+    # The message itself carries mentions for the other members (the author
+    # is the only other member here but must be excluded).
+    msgs = await client.get(f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages")
+    mine = [m for m in msgs.json() if "@everyone" in (m.get("body") or "")]
+    assert mine and str(mine[0]["author_id"]) not in (mine[0].get("mentions") or [])
+
+
+@pytest.mark.asyncio
+async def test_everyone_people_does_not_wake_agents(client):
+    ws = await make_workspace(client)
+    await make_agent(client, ws["id"], name="Alpha")
+    channel = await make_channel(client, ws["id"])
+
+    set_fake_llm_client(FakeLLMClient([result("should not run")]))
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages",
+        json={"body": "@everyone heads up team", "everyone_scope": "people"},
+    )
+    assert r.status_code == 201, r.text
+
+    await asyncio.sleep(1.5)  # routing is synchronous-ish; give it a moment
+    runs = await client.get(f"/api/v1/workspaces/{ws['id']}/agent-runs?limit=20")
+    data = runs.json()
+    items = data.get("items") if isinstance(data, dict) else data
+    assert items == []
+
+
+@pytest.mark.asyncio
+async def test_everyone_scope_missing_still_wakes_agents(client, db_engine):
+    """Typed @everyone without a scope (e.g. API clients) behaves as agents."""
+    ws = await make_workspace(client)
+    agent = await make_agent(client, ws["id"], name="Alpha")
+    channel = await make_channel(client, ws["id"])
+
+    set_fake_llm_client(FakeLLMClient([result("Alpha here.")]))
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages",
+        json={"body": "@everyone hi all"},
+    )
+    assert r.status_code == 201, r.text
+
+    runs = await _wait_runs(client, ws["id"], 1)
+    assert runs[0]["agent_id"] == agent["id"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_everyone_scope_rejected(client):
+    ws = await make_workspace(client)
+    channel = await make_channel(client, ws["id"])
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages",
+        json={"body": "@everyone hi", "everyone_scope": "bogus"},
+    )
+    assert r.status_code == 422, r.text

@@ -1,0 +1,573 @@
+"""The real agent execution engine (Phase 5).
+
+run_agent_once executes one AgentRun end-to-end: builds the prompt (agent
+system prompt + conversation history + task context), calls the LLM provider
+through the tool loop (only tools listed on the agent), persists the result,
+and optionally posts it to the conversation as the agent's system user.
+
+This is also exactly what the ARQ worker calls — durable execution, no
+faking: if no provider is configured, the run is marked FAILED with the real
+reason, never silently "succeeded".
+"""
+from __future__ import annotations
+
+import time
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.llm import ChatMessage, LLMError, LLMNotConfigured, get_llm_client
+from app.agents import boards, diagrams, documents, outputs, presentation, spreadsheet
+from app.agents.tools import ALL_TOOL_NAMES, ToolContext, execute_tool, tool_schemas_for
+from app.core.config import get_settings
+from app.database.base import utcnow
+from app.database.session import get_session_factory
+from app.models.agent import Agent, AgentRun, AgentRunStatus
+from app.models.communication import Message
+from app.models.project_task import Task
+from app.models.workspace import User
+from app.websockets import presence
+from app.websockets.manager import manager as ws_manager
+
+
+async def _recent_history(db: AsyncSession, conversation_id: uuid.UUID, limit: int = 20) -> list[ChatMessage]:
+    result = await db.execute(
+        select(Message)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.parent_id.is_(None),
+            Message.deleted_at.is_(None),
+        )
+        .order_by(Message.created_at.desc())
+        .limit(limit)
+    )
+    messages = list(reversed(result.scalars().all()))
+    history: list[ChatMessage] = []
+    author_cache: dict[uuid.UUID, str] = {}
+    for message in messages:
+        author_id = message.author_id
+        if author_id not in author_cache:
+            from app.models.workspace import User
+
+            user_result = await db.execute(select(User).where(User.id == author_id))
+            author = user_result.scalar_one_or_none()
+            name = (author.display_name or author.email or "unknown") if author else "unknown"
+            author_cache[author_id] = name
+        history.append(ChatMessage(role="user", content=f"[{author_cache[author_id]}] {message.body}"))
+    return history
+
+
+async def _linked_task_context(db: AsyncSession, linked_task_id: uuid.UUID | None) -> str:
+    if linked_task_id is None:
+        return ""
+    result = await db.execute(select(Task).where(Task.id == linked_task_id, Task.deleted_at.is_(None)))
+    task = result.scalar_one_or_none()
+    if task is None:
+        return ""
+    status = task.status.value if hasattr(task.status, "value") else str(task.status)
+    return f"Context — workspace task #{task.id}: \"{task.title}\" (status: {status}). {task.description}".strip()
+
+
+async def _post_reply(
+    db: AsyncSession, run: AgentRun, agent: Agent, text: str,
+    attachments: list | None = None,
+) -> Message | None:
+    if not run.post_reply or run.conversation_id is None or agent.system_user_id is None or not text.strip():
+        return None
+    message = Message(
+        workspace_id=run.workspace_id,
+        conversation_id=run.conversation_id,
+        author_id=agent.system_user_id,
+        body=text,
+        mentions=[],
+        attachments=attachments or [],
+    )
+    db.add(message)
+    await db.flush()
+    return message
+
+
+async def _broadcast_run(db: AsyncSession, run: AgentRun, message: Message | None) -> None:
+    if run.conversation_id is None:
+        return
+    event: dict = {
+        "type": "agent_run",
+        "action": run.status.value,
+        "run_id": str(run.id),
+        "agent_id": str(run.agent_id),
+        "workspace_id": str(run.workspace_id),
+        "conversation_id": str(run.conversation_id),
+        "prompt": (run.prompt or "")[:500],
+        "tools_used": list(run.tools_used or []),
+    }
+    if message is not None:
+        event.update(
+            {
+                "type": "message",
+                "action": "created",
+                "id": str(message.id),
+                "message_id": str(message.id),
+                "conversation_id": str(message.conversation_id),
+                "author_id": str(message.author_id),
+                "parent_id": str(message.parent_id) if message.parent_id else None,
+                "body": message.body,
+                "attachments": message.attachments or [],
+                "created_at": message.created_at.isoformat() if message.created_at else None,
+            }
+        )
+    await ws_manager.broadcast_conversation(run.workspace_id, run.conversation_id, event)
+    await presence.publish_event(str(run.workspace_id), event)
+
+
+async def _broadcast_activity(run: AgentRun, tool_name: str) -> None:
+    if run.conversation_id is None:
+        return
+    event = {
+        "type": "agent_run_activity",
+        "run_id": str(run.id),
+        "agent_id": str(run.agent_id),
+        "conversation_id": str(run.conversation_id),
+        "tool": tool_name,
+        "prompt": (run.prompt or "")[:500],
+        "tools_used": list(run.tools_used or []),
+        "at": utcnow().isoformat(),
+    }
+    await ws_manager.broadcast_conversation(run.workspace_id, run.conversation_id, event)
+    await presence.publish_event(str(run.workspace_id), event)
+
+
+async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
+    """Execute one queued AgentRun. Runs to completion (succeeded/failed/cancelled)."""
+    result = await db.execute(select(AgentRun).where(AgentRun.id == run_id))
+    run = result.scalar_one_or_none()
+    if run is None:
+        raise LookupError(f"agent run {run_id} not found")
+    if run.status == AgentRunStatus.CANCELLED:
+        return run
+
+    agent_result = await db.execute(select(Agent).where(Agent.id == run.agent_id, Agent.deleted_at.is_(None)))
+    agent = agent_result.scalar_one_or_none()
+    if agent is None:
+        run.status = AgentRunStatus.FAILED
+        run.error = "Agent no longer exists"
+        run.finished_at = utcnow()
+        await db.commit()
+        await _broadcast_run(db, run, None)
+        return run
+
+    run.status = AgentRunStatus.RUNNING
+    run.started_at = utcnow()
+    if run.provider and run.model:
+        run.provider = run.provider
+        run.model = run.model
+    await db.commit()
+    # Tell clients a run is now active so the UI can show a thinking row
+    # immediately instead of only when the reply lands.
+    await _broadcast_run(db, run, None)
+
+    settings = get_settings()
+    client = get_llm_client(agent.provider, agent.model)
+    # Computer tools are offered to every agent (they are safe no-ops with an
+    # honest error when the agent has no running computer), merged with the
+    # agent's own enabled tools.
+    agent_tool_names = [n for n in (agent.tools or []) if n in set(ALL_TOOL_NAMES)]
+    from app.agents.tools import COMPUTER_TOOL_NAMES as _COMPUTER_TOOLS
+    offered_tools = list(dict.fromkeys(agent_tool_names + _COMPUTER_TOOLS))
+    tools = tool_schemas_for(offered_tools)
+    allowed_tools = set(offered_tools)
+    tools_used: list[str] = []
+    run_ctx = {"screenshots": []}
+
+    system_prompt = agent.system_prompt or f"You are {agent.name}, a helpful AI agent in a workspace chat."
+    # Computer capability: every agent may drive its own cloud browser; the
+    # backend auto-starts it on first browser-tool use (workspace policy
+    # permitting) and stops it when the run ends.
+    system_prompt += (
+        "\n\nYou have your own cloud computer (a real browser) you can drive with tools: "
+        "browser_navigate(url), browser_read(), browser_click(selector), "
+        "browser_type(selector, text, submit), browser_screenshot(), browser_wait(seconds). "
+        "Your computer starts automatically the first time you use a browser tool — you do "
+        "NOT need anyone to click Allow first; just use the tools. "
+        "When the user asks you to open a website, search, check a page, click/read something "
+        "online, or take a screenshot — actually use these tools on your computer and report "
+        "what you really saw. Start with browser_navigate when you need to open a page; use "
+        "browser_read to see links/buttons/inputs before clicking or typing (selectors are CSS). "
+        "Take browser_screenshot when a picture would help ('screenshot.png' is attached to "
+        "your reply automatically). Only if a tool returns an error saying auto-start is off "
+        "or your computer could not be started, tell the user that honestly — never pretend "
+        "you browsed.\n"
+        "IMPORTANT — files are NOT made on your computer: when the user asks for a FILE "
+        "(Excel/spreadsheet/.xlsx, PowerPoint/PPT/.pptx, flowchart, wireframe, database "
+        "schema, document/Word .docx, brainstorm, project plan, retro, project brief, "
+        "report), the backend builds that file automatically from your reply text — no "
+        "website, no login, no Microsoft/Google account, and no browser tool is ever "
+        "needed or allowed for it. NEVER open Excel for the Web, office.com, Google "
+        "Sheets/Docs/Slides, or any other online office/app just to create a file, and "
+        "never ask the user to sign in. Follow the file-format instructions below and "
+        "reply directly. Use your browser only for genuine web tasks (open/search/read "
+        "a page, screenshot a website)."
+    )
+    # Spreadsheet requests: instruct the model to emit the data as a markdown
+    # table (or fenced CSV) so the backend can convert it into a real .xlsx
+    # attachment. Applied only when the user actually asked for one.
+    if run.prompt and spreadsheet.user_wants_excel(run.prompt):
+        if spreadsheet.wants_blank_sheet(run.prompt):
+            system_prompt += (
+                "\n\nThe user just wants a BLANK Excel sheet opened for them — no data, "
+                "no rows, no example/demo/sample content. Do NOT invent any products, "
+                "names, numbers, or table rows. Reply with ONE short sentence only, e.g. "
+                "'Here is your blank Excel sheet:' — and NO markdown table at all. The "
+                "backend attaches a clean blank .xlsx workbook to your reply automatically."
+            )
+        else:
+            system_prompt += (
+                "\n\nThe user wants a spreadsheet/Excel file. Put ALL the data in ONE markdown "
+                "table: first row = column headers, second row = |---|---| separator, then one "
+                "pipe-separated row per record. Keep any explanation text OUTSIDE the table, "
+                "short. The backend automatically converts that table into a downloadable .xlsx "
+                "file attached to your reply — do not tell the user to copy-paste."
+            )
+    # Presentation requests: instruct the model to emit one slide-spec JSON
+    # block so the backend can build a real, themed .pptx. The model picks
+    # the theme that fits the topic; a user-named theme in the prompt wins.
+    if run.prompt and presentation.user_wants_presentation(run.prompt):
+        system_prompt += (
+            "\n\nThe user wants a PowerPoint presentation. Reply with a SHORT sentence, then "
+            "ONE fenced ```json block describing the deck, then nothing else. The backend "
+            "turns that JSON into a real themed .pptx — do not write slide text outside it.\n"
+            "Deck JSON shape: "
+            '{"title": "...", "subtitle": "...", "theme": "ocean|sunset|forest|violet|crimson|midnight|mono", '
+            '"slides": [...]}. '
+            "Pick the theme that fits the topic (ocean=professional/blue, sunset=warm creative, "
+            "forest=eco/green growth, violet=tech/purple, crimson=bold/urgent, midnight=premium dark+gold, "
+            "mono=minimal black-and-white; if the user named a theme, use theirs). "
+            "6-10 slides: slide 1 = {\"type\":\"title\", ...}. Slide types: "
+            '"section" (divider, title+subtitle), '
+            '"points" (2-4 key points, each {headline, detail, metric?} — headline max 90 chars, '
+            "detail ONE short sentence; metric only for a real number/figure), "
+            '"stats" (3-4 items {value, label} — only real numbers from the topic/data, never invented figures), '
+            '"steps" (3-5 sequential steps {title, detail}), '
+            '"compare" ({"left":{"title","items":[..up to 5 short]}, "right":{...}}), '
+            '"table" ({"headers":[...], "rows":[[...]]} — only when tabular data genuinely fits), '
+            '"quote" ({"text": "...", "attribution": "..."}). '
+            "Every content slide needs a strong title that states its message, plus a \\u0022takeaway\\u0022 "
+            "(speaker note, 1-2 sentences what to actually say). Short, punchy, professional English."
+        )
+    # Diagram / document / board outputs: the model answers with a short
+    # sentence + ONE fenced JSON spec; the matching backend builder turns it
+    # into a real downloadable file (svg/docx/xlsx workbook) attached to the
+    # reply. Exactly one converter runs per prompt (most specific intent).
+    _output_intent = outputs.detect_intent(run.prompt or "") if run.prompt else None
+    if _output_intent == "flowchart":
+        system_prompt += (
+            "\n\nThe user wants a FLOWCHART. Reply with a SHORT sentence, then ONE fenced ```json "
+            "block, then nothing else. The backend renders it into a real visual flowchart file.\n"
+            'JSON shape: {"title":"...","subtitle":"...","nodes":[{"id":"start","label":"Start","type":"start"},'
+            '{"id":"check","label":"Payment done?","type":"decision"},'
+            '{"id":"ship","label":"Ship order","type":"process"}],'
+            '"edges":[{"from":"start","to":"check"},{"from":"check","to":"ship","label":"yes"},'
+            '{"from":"check","to":"pay","label":"no"}]}. '
+            "Node types: start, end, process, decision (diamond), input, output, document. "
+            "Keep labels short (max ~6 words). Every node except starts needs an incoming edge; "
+            "label decision branches yes/no. No invented data — only the steps from the topic."
+        )
+    elif _output_intent == "wireframe":
+        system_prompt += (
+            "\n\nThe user wants a WIREFRAME (UI layout sketch). Reply with a SHORT sentence, then ONE "
+            'fenced ```json block, then nothing else. The backend draws a real layout sketch file.\n'
+            'JSON shape: {"title":"...","subtitle":"...","device":"desktop","blocks":['
+            '{"label":"Header","kind":"header","detail":"logo | search | profile","size":"small"},'
+            '{"label":"Nav bar","kind":"nav","detail":"Dashboard | Test Cases | Reports","size":"small"},'
+            '{"label":"Stats","kind":"stats","detail":"total, passed, failed, blocked"},'
+            '{"label":"Test Cases","kind":"table","detail":"table: ID, name, status, priority, owner"},'
+            '{"label":"New Test","kind":"form","detail":"name, steps, expected result"},'
+            '{"label":"Actions","kind":"button","detail":"Run All + Export"},'
+            '{"label":"Sidebar","kind":"sidebar","detail":"filters: status, module, priority"},'
+            '{"label":"Footer","kind":"footer","detail":"version | help | settings"}]}. '
+            "CRITICAL ACCURACY RULES: (1) Order blocks exactly top-to-bottom as they appear on the page; "
+            "header first, footer LAST. (2) Kinds: header, nav, hero, sidebar, content, card, stats, "
+            "table, chart, form, list, image, button, footer. Use 'table' for data tables (detail "
+            "'table: col1, col2'), 'stats' for KPI numbers (detail lists the metrics), 'form' for input "
+            "forms (detail lists the fields), 'button' for CTA rows, 'nav' detail = link names separated "
+            "by |. (3) Give header/nav/footer size 'small'. Give hero/table/content size 'large' when "
+            "they are the main area. (4) To place cards side-by-side, group them as one blocks entry that "
+            "is a JSON array: [[{card},{card},{card}]] becomes a row. (5) Labels = the real UI labels a "
+            "visitor would see; details = short concrete contents, not descriptions of the box."
+        )
+    elif _output_intent == "schema":
+        system_prompt += (
+            "\n\nThe user wants a DATABASE SCHEMA. Reply with a SHORT sentence, then ONE fenced "
+            "```json block, then nothing else. The backend builds a schema diagram AND a real .sql file.\n"
+            'JSON shape: {"title":"...","tables":[{"name":"users","columns":['
+            '{"name":"id","type":"UUID","pk":true},{"name":"email","type":"TEXT"},'
+            '{"name":"workspace_id","type":"UUID","fk":"workspaces"}]},'
+            '{"name":"workspaces","columns":[{"name":"id","type":"UUID","pk":true}]}]}. '
+            "Exactly ONE primary key per table. fk = the table name (or table.column) the column "
+            "references — must match a real table in your spec. Use safe types (UUID/TEXT/INT/"
+            "TIMESTAMPTZ/BOOLEAN/NUMERIC/JSONB). Include created/updated timestamps where natural. "
+            "Never invent relationships the topic does not need."
+        )
+    elif _output_intent == "project_brief":
+        system_prompt += (
+            "\n\nThe user wants a PROJECT BRIEF document. Reply with a SHORT sentence, then ONE fenced "
+            "```json block, then nothing else. The backend builds a real Word document (.docx).\n"
+            'JSON shape: {"title":"...","subtitle":"...","sections":[{"heading":"Objective",'
+            '"paragraphs":["..."]},{"heading":"Scope","bullets":["...","..."]},'
+            '{"heading":"Timeline","table_headers":["Phase","Duration"],"table_rows":[["Discovery","2 weeks"]]}]}. '
+            "Sections: Objective, Background, Scope (in/out), Deliverables, Timeline, Risks, "
+            "success criteria — adapt to the topic. Write real content, not placeholders. "
+            "Do not invent specific dates or figures the user did not give; say 'to be confirmed' instead."
+        )
+    elif _output_intent == "document":
+        system_prompt += (
+            "\n\nThe user wants a DOCUMENT. Reply with a SHORT sentence, then ONE fenced ```json block, "
+            "then nothing else. The backend builds a real Word document (.docx).\n"
+            'JSON shape: {"title":"...","subtitle":"...","sections":[{"heading":"...",'
+            '"paragraphs":["..."],"bullets":["..."],"table_headers":[...],"table_rows":[[...]]}]}. '
+            "Write the full document content in the sections (real paragraphs, not summaries of what "
+            "you will write). Use tables only for genuinely tabular info. Do not invent dates/figures "
+            "the user did not provide."
+        )
+    elif _output_intent == "brainstorm":
+        system_prompt += (
+            "\n\nThe user wants a BRAINSTORM board. Reply with a SHORT sentence (one line max), then ONE "
+            "fenced ```json block, then nothing else. The backend builds a colour-coded workbook file "
+            "from that JSON — NEVER write the brainstorm as prose/tables in the chat text.\n"
+            'JSON shape: {"title":"...","question":"...","groups":[{"name":"Growth",'
+            '"ideas":[{"title":"Referral program","note":"give users credits for invites"},'
+            '{"title":"SEO content"}]},{"name":"Product","ideas":[...]}]}. '
+            "4-6 categories, 3-5 ideas each. Category names short and distinct. Ideas are concrete "
+            "and actionable, notes one short line. Do not repeat ideas across categories. "
+            "Base the ideas only on what the user/topic actually mentions — do not invent fake "
+            "metrics, prices, or competitor names."
+        )
+    elif _output_intent == "retro":
+        system_prompt += (
+            "\n\nThe user wants a RETROSPECTIVE. Reply with a SHORT sentence, then ONE fenced ```json "
+            "block, then nothing else. The backend builds the 3-column retro workbook.\n"
+            'JSON shape: {"title":"Sprint 12 Retro","went_well":[{"text":"Shipped on time","owner":""}],'
+            '"to_improve":[{"text":"PR reviews slow","owner":"Lead"}],"actions":['
+            '{"text":"Daily 15-min review slot","owner":"Lead"}]}. '
+            "Base it ONLY on what the user/topic actually mentioned — if they gave no incidents, keep "
+            "items generic-but-honest (process observations, not fake events with fake numbers). "
+            "3-5 items per column. Owners only when known, else blank."
+        )
+    elif _output_intent == "project_plan":
+        system_prompt += (
+            "\n\nThe user wants a PROJECT PLAN. Reply with a SHORT sentence, then ONE fenced ```json "
+            "block, then nothing else. The backend builds a real plan workbook.\n"
+            'JSON shape: {"title":"...","phases":[{"name":"Phase 1 — Discovery","goal":"...",'
+            '"tasks":[{"title":"Kickoff meeting","owner":"","start":"2026-01-05","end":"2026-01-09",'
+            '"status":"not started"}]}]}. '
+            "CRITICAL: only include start/end dates if the user actually gave dates — otherwise leave "
+            "them empty strings. Never invent deadlines. Owners only when known (else blank). "
+            "3-5 phases, 3-6 tasks each, task titles are concrete deliverables."
+        )
+    task_context = await _linked_task_context(db, run.linked_task_id)
+    messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
+    if run.conversation_id is not None:
+        messages.extend(await _recent_history(db, run.conversation_id))
+    if task_context:
+        messages.append(ChatMessage(role="system", content=task_context))
+    messages.append(ChatMessage(role="user", content=run.prompt))
+
+    started = time.monotonic()
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    provider_name = ""
+    model_name = ""
+
+    try:
+        final_text = ""
+        for _round in range(max(1, settings.agent_max_tool_rounds) + 1):
+            chat_result = await client.chat(
+                messages,
+                tools=tools or None,
+                temperature=agent.temperature,
+                max_tokens=agent.max_tokens,
+            )
+            provider_name = chat_result.provider
+            model_name = chat_result.model
+            if chat_result.input_tokens is not None:
+                input_tokens = (input_tokens or 0) + chat_result.input_tokens
+            if chat_result.output_tokens is not None:
+                output_tokens = (output_tokens or 0) + chat_result.output_tokens
+            assistant_message = chat_result.message
+            messages.append(assistant_message)
+            if not assistant_message.tool_calls:
+                final_text = assistant_message.content or ""
+                break
+            ctx = ToolContext(db, run.workspace_id, run.created_by_id, agent_id=agent.id)
+            for tool_call in assistant_message.tool_calls:
+                name = tool_call.get("name", "")
+                if name not in allowed_tools:
+                    messages.append(
+                        ChatMessage(
+                            role="tool",
+                            content=f'{{"error": "tool {name} is not enabled for this agent"}}',
+                            tool_call_id=tool_call.get("id"),
+                        )
+                    )
+                    continue
+                tools_used.append(name)
+                run.tools_used = list(tools_used)
+                await db.flush()
+                await _broadcast_activity(run, name)
+                tool_result = await execute_tool(ctx, name, tool_call.get("arguments", "{}"))
+                for _png, _page_url in getattr(ctx, "pending_screenshots", []) or []:
+                    run_ctx["screenshots"].append((_png, _page_url))
+                messages.append(
+                    ChatMessage(role="tool", content=tool_result, tool_call_id=tool_call.get("id"))
+                )
+        else:
+            final_text = assistant_message.content or ""
+    except LLMNotConfigured as exc:
+        run.status = AgentRunStatus.FAILED
+        run.error = str(exc)
+    except LLMError as exc:
+        run.status = AgentRunStatus.FAILED
+        run.error = str(exc)
+    except Exception as exc:  # provider blew up unexpectedly — record, don't crash the worker
+        run.status = AgentRunStatus.FAILED
+        run.error = f"{type(exc).__name__}: {exc}"
+    else:
+        # A cancelled run (user action while executing) wins over success.
+        await db.refresh(run)
+        if run.status != AgentRunStatus.CANCELLED:
+            run.status = AgentRunStatus.SUCCEEDED
+            run.result = final_text
+
+    run.finished_at = utcnow()
+    run.latency_ms = int((time.monotonic() - started) * 1000)
+    run.provider = run.provider or provider_name
+    run.model = run.model or model_name
+    run.input_tokens = input_tokens
+    run.output_tokens = output_tokens
+    run.tools_used = tools_used
+    if run.status == AgentRunStatus.FAILED and not run.error:
+        run.error = "Agent run failed"
+
+    # Auto-started computers stop at the end of the run so they don't keep
+    # billing while idle. Manager-started ones (panel Allow) stay running.
+    try:
+        from app.services import computer_service as _svc
+
+        _comp = await _svc._get_computer(db, run.workspace_id, agent.id)
+        if _comp is not None and (_comp.started_by or "") == "agent":
+            await _svc.stop_agent_computer_internal(
+                db, run.workspace_id, agent.id, run.created_by_id
+            )
+    except Exception:
+        pass  # cleanup must never crash the run; provider timeout still applies
+
+    message = None
+    attachments: list = []
+    if run.status == AgentRunStatus.SUCCEEDED:
+        reply_text = run.result or ""
+        if run.prompt and spreadsheet.user_wants_excel(run.prompt):
+            try:
+                reply_text, excel_attachments = spreadsheet.maybe_attach_spreadsheet(
+                    run.workspace_id, run.prompt, reply_text
+                )
+                attachments.extend(excel_attachments)
+            except Exception:
+                pass  # fall back to plain text reply, never crash the run
+        if run.prompt and presentation.user_wants_presentation(run.prompt):
+            try:
+                reply_text, ppt_attachments = presentation.maybe_attach_presentation(
+                    run.workspace_id, run.prompt, reply_text
+                )
+                attachments.extend(ppt_attachments)
+            except Exception:
+                pass  # fall back to plain text reply, never crash the run
+        # Diagram / document / board outputs (flowchart, wireframe, schema,
+        # project brief, document, brainstorm, retro, project plan). One
+        # converter per prompt — the most specific detected intent.
+        _intent = outputs.detect_intent(run.prompt or "") if run.prompt else None
+        if _intent and not attachments:
+            _converters = {
+                "flowchart": diagrams.maybe_attach_flowchart,
+                "wireframe": diagrams.maybe_attach_wireframe,
+                "schema": diagrams.maybe_attach_schema,
+                "project_brief": documents.maybe_attach_project_brief,
+                "document": documents.maybe_attach_document,
+                "brainstorm": boards.maybe_attach_brainstorm,
+                "retro": boards.maybe_attach_retro,
+                "project_plan": boards.maybe_attach_project_plan,
+            }
+            _fn = _converters.get(_intent)
+            if _fn is not None:
+                try:
+                    reply_text, extra_attachments = _fn(
+                        run.workspace_id, run.prompt, reply_text
+                    )
+                    attachments.extend(extra_attachments)
+                except Exception:
+                    pass  # fall back to plain text reply, never crash the run
+        # Screenshots the agent took on its own computer during this run.
+        for _idx, (_png, _page_url) in enumerate(run_ctx.get("screenshots") or [], start=1):
+            try:
+                from urllib.parse import urlparse as _up
+                _host = (_up(_page_url).hostname or "page").replace(".", "-") if _page_url else "page"
+                _fname = f"{_host}-screenshot.png" if _idx == 1 else f"{_host}-screenshot-{_idx}.png"
+                attachments.append(outputs.store_attachment(
+                    run.workspace_id, _fname, "image/png", "screenshot", _png,
+                ))
+            except Exception:
+                pass  # a failed screenshot store must never crash the run
+        message = await _post_reply(db, run, agent, reply_text, attachments)
+    await db.commit()
+    await db.refresh(run)
+    await _broadcast_run(db, run, message)
+
+    # Phase 9: publish the terminal run event. Created-by may be an automation
+    # system user, in which case the chain depth is 1 so loops are countable.
+    if run.status in (AgentRunStatus.SUCCEEDED, AgentRunStatus.FAILED):
+        try:
+            from app.automation import events as automation_events
+
+            depth = automation_events.current_depth()
+            trigger = (
+                "agent.run.succeeded"
+                if run.status == AgentRunStatus.SUCCEEDED
+                else "agent.run.failed"
+            )
+            await automation_events.publish(
+                db,
+                run.workspace_id,
+                trigger,
+                {
+                    "run": {
+                        "id": str(run.id),
+                        "agent_id": str(run.agent_id),
+                        "kind": run.kind,
+                        "status": run.status.value,
+                        "model": run.model or "",
+                        "provider": run.provider or "",
+                    }
+                },
+                actor_id=run.created_by_id,
+                depth=depth,
+                caused_by_execution_id=automation_events.current_execution_id(),
+            )
+        except Exception:
+            pass  # automation must never break run completion
+    return run
+
+
+async def dispatch_agent_run_async(run_id: uuid.UUID) -> None:
+    """Run a queued run in a fresh session — used by ARQ and inline mode alike."""
+    try:
+        async with get_session_factory()() as db:
+            await execute_agent_run(db, run_id)
+    except Exception as exc:
+        # Never leave a run stuck in "running": record the real failure.
+        async with get_session_factory()() as db:
+            result = await db.execute(select(AgentRun).where(AgentRun.id == run_id))
+            run = result.scalar_one_or_none()
+            if run is not None and run.status in (AgentRunStatus.QUEUED, AgentRunStatus.RUNNING):
+                run.status = AgentRunStatus.FAILED
+                run.error = f"{type(exc).__name__}: {exc}"
+                run.finished_at = utcnow()
+                await db.commit()

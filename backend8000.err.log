@@ -1,0 +1,12 @@
+INFO:     Started server process [10940]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:58436 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzI2NjUxNCwiZXhwIjoxNzk3ODcxMzE0LCJ0eXBlIjoiYWNjZXNzIn0.ODu2RK15wwl_pr73h6ZyinkjmWEz9y2MHmHunUOSVT4" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:50590 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzMwNjY5NCwiZXhwIjoxNzk3OTExNDk0LCJ0eXBlIjoiYWNjZXNzIn0.C1B4V2xYP0e3nYbkpQNRimWd7M1BOCMudjoCZeFo8FI" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:50291 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzMwNzA1OSwiZXhwIjoxNzk3OTExODU5LCJ0eXBlIjoiYWNjZXNzIn0.b3sBQ1VBG_rvFoclB3yuAr2oiD7AJQkeimU6cDRCb4M" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:51124 - "WebSocket /api/v1/workspaces/4339c836-a48f-4637-9ed4-c4279f085424/ws?conversation_id=be17ffaf-9385-400d-99fa-210de5805062&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmMTY4MzNjNy1hZDVmLTQ5ZWYtYjQ0Zi02M2FhZTA0ODk3OTEiLCJlbWFpbCI6ImxtbXNhMjQ1QGdtYWlsLmNvbSIsIm5hbWUiOiJsbW1zYTI0NSIsImlhdCI6MTc5NzMwNzIwNywiZXhwIjoxNzk3OTEyMDA3LCJ0eXBlIjoiYWNjZXNzIn0.ijVitauEenaQfyUZhDW8XhuLB3OrZD43u1Yz6M7lU_E" [accepted]
+INFO:     connection open

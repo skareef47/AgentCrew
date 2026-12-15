@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign in — what's your email?</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=1797264532" />
+</head>
+<body>
+  <!-- Blurred landscape background (pure SVG shapes, blurred like the photo) -->
+  <div class="bg" aria-hidden="true">
+    <svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="1" y2="0.35">
+          <stop offset="0" stop-color="#aec6d9"/>
+          <stop offset="0.38" stop-color="#d9e2e0"/>
+          <stop offset="0.72" stop-color="#f6e7d2"/>
+          <stop offset="1" stop-color="#f4ddc4"/>
+        </linearGradient>
+        <linearGradient id="mtn" x1="0" y1="0" x2="0.6" y2="1">
+          <stop offset="0" stop-color="#93a5b5"/>
+          <stop offset="1" stop-color="#71859a"/>
+        </linearGradient>
+        <linearGradient id="gold" x1="0" y1="0" x2="0.8" y2="1">
+          <stop offset="0" stop-color="#e0b155"/>
+          <stop offset="1" stop-color="#c58c30"/>
+        </linearGradient>
+        <linearGradient id="gold2" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#d9a441"/>
+          <stop offset="1" stop-color="#bd832c"/>
+        </linearGradient>
+      </defs>
+
+      <rect x="0" y="0" width="1600" height="900" fill="url(#sky)"/>
+      <ellipse cx="1430" cy="110" rx="520" ry="310" fill="#fff4e3" opacity="0.55"/>
+
+      <!-- mountain, top-left -->
+      <path d="M-60,-60 H440 L305,115 L520,295 L645,435 L290,530 L-60,430 Z" fill="url(#mtn)"/>
+      <path d="M305,115 L520,295 L645,435 L430,470 L330,300 Z" fill="#b0865f" opacity="0.75"/>
+      <path d="M-60,320 C120,300 260,380 320,500 L-60,560 Z" fill="#8b7a63" opacity="0.8"/>
+
+      <!-- golden autumn trees, left + bottom -->
+      <path d="M-120,280 C140,180 400,330 375,570 C355,780 140,880 -120,920 Z" fill="url(#gold)"/>
+      <path d="M-120,600 C280,540 680,660 920,760 C720,880 220,930 -120,910 Z" fill="url(#gold2)"/>
+      <ellipse cx="95" cy="565" rx="45" ry="32" fill="#4b4b58" opacity="0.85"/>
+      <ellipse cx="260" cy="760" rx="150" ry="80" fill="#e6bd68" opacity="0.7"/>
+
+      <!-- warm trees, centre-right -->
+      <ellipse cx="1120" cy="515" rx="280" ry="125" fill="#cdb183" opacity="0.85"/>
+      <ellipse cx="980" cy="600" rx="200" ry="100" fill="#b7a06d" opacity="0.8"/>
+
+      <!-- pinkish hill, right -->
+      <path d="M1020,430 C1240,375 1440,425 1660,375 L1660,565 C1400,605 1140,545 1020,480 Z" fill="#d9a69d" opacity="0.9"/>
+
+      <!-- dark green copse, right-mid -->
+      <ellipse cx="1405" cy="560" rx="185" ry="115" fill="#5c6a51"/>
+
+      <!-- green valley, bottom-right -->
+      <path d="M830,650 C1090,585 1390,665 1660,620 L1660,960 L830,960 Z" fill="#7f8f63"/>
+      <ellipse cx="1230" cy="760" rx="300" ry="120" fill="#93a174" opacity="0.8"/>
+
+      <!-- orange corner, bottom-right -->
+      <path d="M1330,825 C1490,800 1590,845 1660,820 L1660,960 L1280,960 Z" fill="#dd7f42"/>
+    </svg>
+  </div>
+
+  <main class="stage">
+    <section class="card" aria-label="Sign in">
+
+      <!-- Step 1: email -->
+      <div class="step" id="stepEmail">
+        <h1>What&rsquo;s your email?</h1>
+        <p class="sub">We&rsquo;ll send you a code to sign<br />in. No password needed.</p>
+
+        <form id="emailForm" novalidate>
+          <label for="emailInput">Email</label>
+          <input
+            id="emailInput"
+            type="email"
+            inputmode="email"
+            autocomplete="email"
+            placeholder="you@example.com"
+          />
+          <p class="error" id="emailError" role="alert"></p>
+          <button type="submit" class="continue-btn" id="emailSubmit">
+            <span class="btn-label">Continue</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+        </form>
+      </div>
+
+      <!-- Step 2 (magic link): check your inbox -->
+      <div class="step hidden" id="stepMagic">
+        <h1>Check your inbox</h1>
+        <p class="sub">We&rsquo;ve sent a secure sign-in link to your<br />email address. Click the link to access your<br />AgentCrew workspace.</p>
+        <div class="links-col">
+          <p class="error" id="magicError" role="alert"></p>
+          <button type="button" class="text-link" id="magicResendBtn" disabled>Send a new link in <span id="magicCount">30</span>&nbsp;s</button>
+          <button type="button" class="text-link" id="magicBackBtn">Use a different email</button>
+        </div>
+      </div>
+
+      <!-- Step 2: code -->
+      <div class="step hidden" id="stepCode">
+        <h1>Check your email</h1>
+        <p class="sub">Enter the 6-digit code we sent</p>
+
+        <form id="codeForm" novalidate>
+          <label>Sign-in code</label>
+          <div class="otp-row" id="otpRow">
+            <input class="otp-box" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="1" aria-label="Digit 1" />
+            <input class="otp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 2" />
+            <input class="otp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 3" />
+            <input class="otp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 4" />
+            <input class="otp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 5" />
+            <input class="otp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 6" />
+          </div>
+          <p class="error" id="codeError" role="alert"></p>
+          <button type="submit" class="continue-btn" id="codeSubmit">
+            <span class="btn-label">Verify</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+          <div class="links-row">
+            <button type="button" class="text-link" id="backToEmail">Use a different email</button>
+            <button type="button" class="text-link" id="resendBtn" disabled>Send a new code in <span id="resendCount">30</span>&nbsp;s</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Step 3: choose a workspace -->
+      <div class="step hidden" id="stepWorkspace">
+        <h1>Choose a workspace</h1>
+        <p class="sub">That link isn&rsquo;t for one of your workspaces. To<br />join, ask the person who sent it for an invite<br />link. Signed in as <span id="signedInAs"></span>.</p>
+
+        <div class="workspace-list" id="workspaceList"></div>
+
+        <div class="links-row center-row">
+          <button type="button" class="text-link" id="createWorkspaceBtn">Create a workspace</button>
+          <button type="button" class="text-link" id="signOutBtn">Sign out</button>
+        </div>
+      </div>
+
+      <!-- Step 4: name your workspace -->
+      <div class="step hidden" id="stepName">
+        <h1>Name your workspace</h1>
+        <p class="sub">Use your company or team<br />name. You can invite people next.</p>
+
+        <form id="nameForm" novalidate>
+          <label for="wsNameInput">Workspace name</label>
+          <input
+            id="wsNameInput"
+            type="text"
+            autocomplete="organization"
+            placeholder="Your company's name"
+            maxlength="80"
+          />
+          <p class="error" id="nameError" role="alert"></p>
+          <button type="submit" class="continue-btn" id="nameSubmit">
+            <span class="btn-label">Create workspace</span>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+        </form>
+      </div>
+
+      <!-- Step 5: invite your team -->
+      <div class="step hidden" id="stepInvite">
+        <h1>Invite your team</h1>
+        <p class="sub">Anyone with this link can join <strong id="inviteWsName"></strong>.<br />It expires in one hour &mdash; generate a<br />new one for the next hour.</p>
+
+        <label class="invite-label">Invite link</label>
+        <div class="invite-row">
+          <input id="inviteLinkInput" type="text" readonly aria-label="Invite link" />
+          <button type="button" class="copy-btn" id="copyLinkBtn">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span id="copyLinkLabel">Copy link</span>
+          </button>
+        </div>
+        <button type="button" class="continue-btn" id="skipInviteBtn">Skip for now</button>
+      </div>
+
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js?v=1797264532"></script>
+  <script src="app.js?v=1797264532"></script>
+</body>
+</html>

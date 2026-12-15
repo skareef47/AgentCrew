@@ -1,0 +1,4485 @@
+/*
+ * Live wiring: connects the existing AgentArena page UI to the backend API.
+ *
+ * Strategy: do not rewrite the page. Bootstrap a real workspace + channel
+ * through the API, render real channels/messages/tasks/agents/files into the
+ * existing DOM, and replace the mock send/create handlers with API calls.
+ * If the backend is unreachable, the page keeps its demo content and shows a
+ * clear offline banner instead of pretending to be connected.
+ */
+(function () {
+  'use strict';
+
+  var API = window.AgentArenaAPI;
+  if (!API) return;
+
+  var state = {
+    online: false,
+    workspace: null,
+    me: null,               // { user_id, display_name }
+    membersById: {},        // user_id -> display name
+    channels: [],           // ConversationOut[]
+    conversations: [],      // DMs/groups
+    activeChannelId: null,
+    agents: [],             // AgentOut[]
+    agentBySystemUser: {},  // system_user_id -> agent
+    messages: [],           // MessageOut[]
+    agentRuns: {},           // run_id -> { agent_id, status } (active thinking rows)
+    ws: null,
+    wsRetry: 0,
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function toast(msg) {
+    if (typeof window.showToast === 'function') { window.showToast(msg); return; }
+    var t = $('toast');
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(function () { t.classList.remove('show'); }, 2600);
+  }
+  function esc(s) { return (s === null || s === undefined) ? '' : String(s); }
+  function initials(name) {
+    name = (name || '?').trim();
+    var parts = name.split(/\s+/).filter(Boolean);
+    return parts.map(function (p) { return p[0]; }).join('').slice(0, 2).toUpperCase() || '?';
+  }
+  function fmtTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    var h = d.getHours(), m = d.getMinutes();
+    var ap = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    return h + ':' + (m < 10 ? '0' : '') + m + ' ' + ap;
+  }
+  function fmtWhen(ts) {
+    var day = 86400000, diff = Date.now() - ts;
+    if (diff < 60000) return 'Just now';
+    if (diff < 3600000) return Math.floor(diff / 60000) + ' min ago';
+    if (diff < day) return Math.floor(diff / 3600000) + ' h ago';
+    if (diff < 7 * day) return Math.floor(diff / day) + ' d ago';
+    var d = new Date(ts);
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var h = d.getHours() % 12 || 12;
+    return months[d.getMonth()] + ' ' + d.getDate() + ', ' + h + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes() + ' ' + (d.getHours() >= 12 ? 'PM' : 'AM');
+  }
+  function fileKindOf(name) {
+    var n = (name || '').toLowerCase();
+    if (/\.(xlsx|xls|csv)$/.test(n)) return 'sheet';
+    if (/\.(docx|doc|txt|md|odt)$/.test(n)) return 'doc';
+    if (/\.pdf$/.test(n)) return 'pdf';
+    if (/\.(png|jpe?g|gif|svg|webp)$/.test(n)) return 'img';
+    if (/\.(zip|tar|gz|rar)$/.test(n)) return 'zip';
+    if (/\.(mp4|mov|mp3|wav)$/.test(n)) return 'media';
+    if (/\.(js|ts|json|html|css|py|java)$/.test(n)) return 'code';
+    return 'other';
+  }
+  function fileThumbIcon(kind) {
+    var paths = {
+      sheet: '<path d="M5 4h14v16H5z"/><path d="M5 10h14M5 15h14M10 10v10M15 10v10"/>',
+      doc: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
+      pdf: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/><text x="12" y="16" text-anchor="middle" font-size="5.5" font-weight="700" fill="#fff" stroke="none">PDF</text>',
+      img: '<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17 4.5-4 3.5 3 3-2.5 4 3.5"/>',
+      zip: '<path d="M7 3h10v18H7z"/><path d="M12 3v3M12 8v3M12 13v3"/>',
+      media: '<circle cx="12" cy="12" r="8"/><path d="m10 9 5 3-5 3z"/>',
+      code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4"/>'
+    };
+    return '<span class="file-thumb-icon k-' + kind + '"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (paths[kind] || '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>') + '</svg></span>';
+  }
+  function fmtSize(bytes) {
+    bytes = Number(bytes || 0);
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  function displayName(userId) {
+    if (state.agentBySystemUser[userId]) return state.agentBySystemUser[userId].name;
+    return state.membersById[userId] || 'Member';
+  }
+  function isAgentUser(userId) { return !!state.agentBySystemUser[userId]; }
+
+  function setOfflineBanner(message) {
+    var banner = $('backendBanner');
+    if (!banner) return;
+    banner.hidden = false;
+    banner.textContent = message;
+  }
+  function hideBanner() { var b = $('backendBanner'); if (b) b.hidden = true; }
+
+  function ensureBanner() {
+    if ($('backendBanner')) return;
+    var banner = document.createElement('div');
+    banner.id = 'backendBanner';
+    banner.hidden = true;
+    banner.setAttribute('role', 'status');
+    banner.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:9999;' +
+      'background:#3b2f1d;color:#ffd9a0;border:1px solid #8a6a2f;border-radius:10px;padding:10px 14px;' +
+      'font-size:13px;max-width:min(640px,92vw);box-shadow:0 10px 30px rgba(0,0,0,.25)';
+    document.body.appendChild(banner);
+  }
+
+  // ---------------- workspace bootstrap ----------------
+
+  function currentUserFromMembers(members, ws) {
+    // AUTH_MODE=disabled dev user is usually the workspace owner.
+    var owner = members.filter(function (m) { return m.user_id === ws.owner_id; })[0];
+    return owner ? owner.user_id : (members[0] ? members[0].user_id : null);
+  }
+
+  function applyWorkspace(ws) {
+    state.workspace = ws;
+    API.setWorkspace(ws.id);
+    var nameEl = document.querySelector('.ws-name');
+    if (nameEl) nameEl.textContent = ws.name;
+    var subEl = document.querySelector('.ws-sub');
+    if (subEl) subEl.textContent = 'Owner · ' + (state.members ? state.members.length : 0) + ' members';
+    var av = document.querySelector('.ws-avatar');
+    if (av) av.textContent = (ws.name || 'A').trim().charAt(0).toUpperCase();
+    document.title = ws.name + ' | AgentCrew';
+  }
+
+  function loadMembers() {
+    return API.listMembers(state.workspace.id).then(function (members) {
+      state.members = members;
+      state.membersById = {};
+      members.forEach(function (m) {
+        // MemberOut carries user_id + role only; names come from user records
+        // in member list responses when present, else fall back.
+        state.membersById[m.user_id] = m.display_name || m.email || ('Member ' + String(m.user_id).slice(0, 4));
+      });
+      var me = currentUserFromMembers(members, state.workspace);
+      state.me = me ? { user_id: me, display_name: state.membersById[me] || 'You' } : null;
+      if (state.me) {
+        var nameEl = document.querySelector('.user-name');
+        if (nameEl) nameEl.textContent = state.me.display_name;
+        var avEl = document.querySelector('.user-avatar');
+        if (avEl) avEl.textContent = initials(state.me.display_name);
+        var headAv = document.getElementById('channelHeadAvatar');
+        if (headAv) {
+          headAv.textContent = initials(state.me.display_name);
+          headAv.title = state.me.display_name;
+        }
+      }
+      applyWorkspace(state.workspace);
+      return members;
+    });
+  }
+
+  function loadChannels() {
+    return API.listChannels(state.workspace.id).then(function (channels) {
+      state.channels = channels || [];
+      renderChannelList();
+      return state.channels;
+    });
+  }
+
+  function loadConversations() {
+    return API.listConversations(state.workspace.id).then(function (convs) {
+      state.conversations = convs || [];
+      renderDmList();
+      return state.conversations;
+    }).catch(function () { return []; });
+  }
+
+  function loadAgents() {
+    return API.listAgents(state.workspace.id).then(function (agents) {
+      state.agents = agents || [];
+      state.agentBySystemUser = {};
+      state.agents.forEach(function (a) {
+        if (a.system_user_id) state.agentBySystemUser[a.system_user_id] = a;
+      });
+      renderPinnedAgents();
+      renderYourAgentsLive();
+      renderMembersAgentsLive();
+      populateTaskAgentSelect();
+      renderCalendarAgentsLive();
+      renderComputerAgentLive();
+      return state.agents;
+    }).catch(function () { return []; });
+  }
+
+  // ---------------- sidebar rendering ----------------
+
+  function sectionBody(index) {
+    var sections = document.querySelectorAll('[data-section]');
+    if (!sections[index]) return null;
+    var body = sections[index].querySelector('.collapse-body');
+    if (!body) {
+      body = document.createElement('div');
+      body.className = 'collapse-body';
+      sections[index].appendChild(body);
+    }
+    return body;
+  }
+
+  function renderChannelList() {
+    var body = sectionBody(0);
+    if (!body) return;
+    body.innerHTML = '';
+    body.style.display = 'flex';
+    body.style.flexDirection = 'column';
+    body.style.gap = '2px';
+    state.channels.forEach(function (ch) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'side-item' + (ch.id === state.activeChannelId ? ' active' : '');
+      btn.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:0;' +
+        'padding:6px 8px;border-radius:8px;cursor:pointer;font:inherit;color:inherit';
+      if (ch.id === state.activeChannelId) btn.style.background = 'rgba(124,92,255,.14)';
+      var hash = el('span', '', '#');
+      hash.style.cssText = 'opacity:.6;width:14px;text-align:center';
+      var label = el('span', '', ch.name || 'Unnamed');
+      label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      btn.appendChild(hash);
+      btn.appendChild(label);
+      btn.addEventListener('click', function () { openChannel(ch.id); });
+      body.appendChild(btn);
+    });
+    if (!state.channels.length) {
+      body.appendChild(el('div', '', 'No channels yet — create one with + Create.'));
+    }
+  }
+
+  function renderDmList() {
+    var body = sectionBody(1);
+    if (!body) return;
+    body.innerHTML = '';
+    body.style.display = 'flex';
+    body.style.flexDirection = 'column';
+    body.style.gap = '2px';
+    var dms = state.conversations.filter(function (c) { return c.kind === 'dm'; });
+    dms.forEach(function (dm) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'side-item';
+      btn.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:0;' +
+        'padding:6px 8px;border-radius:8px;cursor:pointer;font:inherit;color:inherit';
+      var who = (dm.member_ids || []).filter(function (id) { return !state.me || id !== state.me.user_id; })[0];
+      btn.textContent = who ? displayName(who) : (dm.name || 'Direct message');
+      btn.addEventListener('click', function () { openConversation(dm.id, dm.name || 'Direct message'); });
+      body.appendChild(btn);
+    });
+    if (!dms.length) body.appendChild(el('div', '', 'No direct messages yet.'));
+  }
+
+  function renderPinnedAgents() {
+    var row = document.querySelector('.pinned-row');
+    if (!row) return;
+    Array.prototype.slice.call(row.querySelectorAll('.pinned-agent')).forEach(function (b) {
+      if (b.id !== 'pinAgentBtn') b.remove();
+    });
+    var pinBtn = $('pinAgentBtn');
+    state.agents.slice(0, 4).forEach(function (agent) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pinned-agent';
+      var wrap = document.createElement('span');
+      wrap.className = 'blob-wrap';
+      var blob = document.createElement('span');
+      blob.className = 'agent-blob-mini';
+      blob.textContent = initials(agent.name);
+      blob.style.cssText = 'display:grid;place-items:center;width:44px;height:44px;border-radius:50%;' +
+        'background:' + (agent.profile_color || '#7c5cff') + '22;border:2px solid ' + (agent.profile_color || '#7c5cff') + ';font-weight:700';
+      wrap.appendChild(blob);
+      var dot = el('span', 'online-dot');
+      wrap.appendChild(dot);
+      btn.appendChild(wrap);
+      btn.appendChild(el('span', 'pinned-name', agent.name));
+      btn.addEventListener('click', function () {
+        toast('Agent "' + agent.name + '" — use @' + agent.slug + ' in chat to invoke it');
+      });
+      row.insertBefore(btn, pinBtn);
+    });
+  }
+
+  // ---------------- channel / messages ----------------
+
+  function setChannelHeader(name) {
+    var h = document.querySelector('.panel-title h1');
+    if (h) h.textContent = name;
+    var topicEl = $('channelTopic');
+    if (topicEl) {
+      var tch = state.channels.filter(function (c) { return c.id === state.activeChannelId; })[0];
+      topicEl.textContent = (tch && tch.description) ? tch.description : 'Everyone in the workspace.';
+      topicEl.style.display = '';
+    }
+    var hero = document.querySelector('.channel-hero');
+    if (hero) {
+      var heroTitle = hero.querySelector('h2');
+      var heroText = hero.querySelector('p');
+      if (heroTitle) heroTitle.textContent = '#' + name;
+      if (heroText) {
+        heroText.innerHTML = '';
+        heroText.appendChild(document.createTextNode('This is the beginning of the '));
+        var strong = document.createElement('strong');
+        strong.textContent = name;
+        heroText.appendChild(strong);
+        heroText.appendChild(document.createTextNode(' channel.'));
+      }
+    }
+    var composer = $('msgInput');
+    if (composer) composer.placeholder = 'Message ' + name;
+  }
+
+  var openPreview = { att: null, width: 520 };
+
+  function fmtBytes(n) {
+    if (typeof n !== 'number' || !n) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  function attIconInfo(att) {
+    var fname = att.filename || att.name || '';
+    var kind = att.kind || '';
+    if (kind === 'xlsx' || /\.xlsx$/i.test(fname)) return { label: 'XL', cls: '' };
+    if (kind === 'pptx' || /\.pptx?$/i.test(fname)) return { label: 'PPT', cls: 'ppt-icon' };
+    if (kind === 'schema') return { label: 'SCHEMA', cls: 'schema-icon' };
+    if (kind === 'wireframe') return { label: 'WIRE', cls: 'wire-icon' };
+    if (kind === 'flowchart' || /\.svg$/i.test(fname)) return { label: 'FLOW', cls: 'flow-icon' };
+    if (kind === 'sql' || /\.sql$/i.test(fname)) return { label: 'SQL', cls: 'sql-icon' };
+    if (kind === 'project_brief') return { label: 'BRIEF', cls: 'doc-icon' };
+    if (kind === 'document' || /\.docx$/i.test(fname)) return { label: 'DOC', cls: 'doc-icon' };
+    if (kind === 'brainstorm') return { label: 'BRAIN', cls: 'brain-icon' };
+    if (kind === 'project_plan') return { label: 'PLAN', cls: 'plan-icon' };
+    if (kind === 'retro') return { label: 'RETRO', cls: 'retro-icon' };
+    if (kind === 'screenshot' || /\.(png|jpe?g)$/i.test(fname)) return { label: 'IMG', cls: 'img-icon' };
+    return { label: '⬇', cls: '' };
+  }
+
+  function refreshAttachmentButtons() {
+    document.querySelectorAll('.msg-attachment[data-att-id]').forEach(function (wrap) {
+      var isOpen = openPreview.att && String(wrap.dataset.attId) === String(openPreview.att.id);
+      var btn = wrap.querySelector('.msg-attachment-open');
+      if (btn) {
+        btn.textContent = isOpen ? 'Showing' : 'Open';
+        btn.classList.toggle('showing', !!isOpen);
+        btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      }
+    });
+  }
+
+  // --- The ONE right-side panel: showing a file and showing the live
+  // agent board are two contents of the same panel, never two panels.
+  function showSidePane(mode) {
+    var pane = $('sidePane');
+    if (!pane) return;
+    var panel = pane.closest('.panel');
+    pane.classList.remove('show-file', 'show-board');
+    if (mode) {
+      pane.hidden = false;
+      pane.classList.add(mode === 'board' ? 'show-board' : 'show-file');
+      pane.style.flexBasis = openPreview.width + 'px';
+      if (panel) panel.classList.add('side-split');
+    } else {
+      pane.hidden = true;
+      if (panel) panel.classList.remove('side-split');
+    }
+  }
+
+  function closeFilePreview() {
+    showSidePane(null);
+    openPreview.att = null;
+    refreshAttachmentButtons();
+  }
+
+  function openFilePreview(att) {
+    if (!att || !att.id || !state.workspace) return;
+    if (openPreview.att && String(openPreview.att.id) === String(att.id)) {
+      closeFilePreview();
+      return;
+    }
+    var pane = $('filePreviewPane');
+    var panel = pane ? pane.closest('.panel') : null;
+    if (!pane || !panel) return;
+    openPreview.att = att;
+    showSidePane('file');
+    var nameEl = $('filePreviewName');
+    if (nameEl) nameEl.textContent = att.filename || att.name || 'file';
+    var iconEl = $('filePreviewIcon');
+    if (iconEl) {
+      var info = attIconInfo(att);
+      iconEl.textContent = info.label;
+      iconEl.classList.remove('ppt-icon', 'flow-icon', 'wire-icon', 'schema-icon',
+                              'sql-icon', 'doc-icon', 'brain-icon', 'plan-icon', 'retro-icon');
+      if (info.cls) iconEl.classList.add(info.cls);
+    }
+    var subEl = $('filePreviewSub');
+    if (subEl) {
+      var ext = ((att.filename || att.name || '').split('.').pop() || '').toUpperCase();
+      subEl.textContent = ext + (att.size ? ' · ' + fmtBytes(att.size) : '');
+    }
+    var bodyEl = $('filePreviewBody');
+    if (bodyEl) bodyEl.innerHTML = '<div class="file-preview-loading">Loading preview…</div>';
+    var metaEl = $('filePreviewMeta');
+    if (metaEl) metaEl.textContent = '';
+    refreshAttachmentButtons();
+
+    var token = API.getToken ? API.getToken() : null;
+    fetch(API.base + '/workspaces/' + state.workspace.id + '/agent-files/' + att.id + '/preview',
+      { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('Preview failed (' + resp.status + ')');
+        return resp.json();
+      })
+      .then(function (data) {
+        if (!openPreview.att || String(openPreview.att.id) !== String(att.id)) return;
+        renderPreviewData(data);
+      })
+      .catch(function (err) {
+        if (bodyEl && openPreview.att && String(openPreview.att.id) === String(att.id)) {
+          bodyEl.innerHTML = '';
+          var msg = document.createElement('div');
+          msg.className = 'file-preview-empty';
+          msg.textContent = 'Could not load preview: ' + err.message;
+          bodyEl.appendChild(msg);
+        }
+      });
+  }
+
+  function pptSlideEl(slide, theme, idx) {
+    var el = document.createElement('div');
+    el.className = 'ppt-slide';
+    var dark = slide.type === 'title' || slide.type === 'section' || slide.type === 'quote';
+    el.style.background = '#' + (dark ? theme.bg : theme.surface);
+    if (dark) el.classList.add('ppt-dark');
+    function mk(tag, cls, txt) {
+      var d = document.createElement(tag);
+      if (cls) d.className = cls;
+      if (txt) d.textContent = txt;
+      return d;
+    }
+    if (slide.kicker) {
+      var k = mk('div', 'ps-kick', slide.kicker);
+      k.style.color = '#' + (dark ? theme.accent2 : theme.accent);
+      el.appendChild(k);
+    }
+    if (slide.type === 'quote') {
+      var qs = mk('div', 'ppt-quote');
+      var pq = mk('div', 'pq', slide.text || slide.title || '');
+      pq.style.color = '#' + theme.on_bg;
+      qs.appendChild(pq);
+      if (slide.attribution) {
+        var pa = mk('div', 'pa', '— ' + slide.attribution);
+        pa.style.color = '#' + theme.accent2;
+        qs.appendChild(pa);
+      }
+      el.appendChild(qs);
+      return el;
+    }
+    if (slide.type !== 'title' && slide.title) {
+      var t = mk('div', 'ps-title', slide.title);
+      t.style.color = '#' + (dark ? theme.on_bg : theme.ink);
+      el.appendChild(t);
+    }
+    if (slide.type === 'title' || slide.type === 'section') {
+      var rule = mk('div', 'ps-rule');
+      rule.style.background = '#' + theme.accent2;
+      el.appendChild(rule);
+      if (slide.type === 'title') {
+        var acc = mk('div', 'ps-accent');
+        acc.style.background = '#' + theme.accent;
+        el.appendChild(acc);
+        var big = mk('div', 'ps-title', slide.title || '');
+        big.style.cssText = 'font-size:clamp(22px,2.8vw,40px);color:#' + theme.on_bg;
+        el.appendChild(big);
+      }
+      if (slide.subtitle) {
+        var sub = mk('div', 'ps-sub', slide.subtitle);
+        sub.style.cssText = 'font-size:clamp(13px,1.4vw,20px);color:#' + theme.on_bg + ';opacity:.85;line-height:1.35';
+        el.appendChild(sub);
+      }
+      return el;
+    }
+    var rule2 = mk('div', 'ps-rule');
+    rule2.style.background = '#' + theme.accent;
+    el.appendChild(rule2);
+    if (slide.type === 'stats' && slide.stats && slide.stats.length) {
+      var sg = mk('div', 'ppt-stats');
+      sg.style.gridTemplateColumns = 'repeat(' + slide.stats.length + ',1fr)';
+      slide.stats.forEach(function (st) {
+        var card = mk('div', 'ppt-stat');
+        card.style.background = '#' + theme.card;
+        card.style.borderTop = '4px solid #' + theme.accent;
+        var v = mk('div', 'pv', st.value || '');
+        v.style.color = '#' + theme.accent;
+        card.appendChild(v);
+        card.appendChild(mk('div', 'pl', st.label || ''));
+        sg.appendChild(card);
+      });
+      el.appendChild(sg);
+    } else if (slide.type === 'steps' && slide.steps && slide.steps.length) {
+      var sw = mk('div', 'ppt-steps');
+      slide.steps.forEach(function (st, i) {
+        var cell = mk('div', 'ppt-step');
+        var num = mk('div', 'pn', String(i + 1));
+        num.style.background = '#' + theme.accent;
+        cell.appendChild(num);
+        cell.appendChild(mk('div', 'pt2', st.title || ''));
+        if (st.detail) cell.appendChild(mk('div', 'pd', st.detail));
+        sw.appendChild(cell);
+      });
+      el.appendChild(sw);
+    } else if (slide.type === 'compare' && slide.left) {
+      var cmp = mk('div', 'ppt-compare');
+      [slide.left, slide.right].forEach(function (side, i) {
+        var box = mk('div', 'ppt-side');
+        box.style.background = '#' + theme.card;
+        box.style.borderTopColor = '#' + (i === 0 ? theme.accent : theme.accent2);
+        box.appendChild(mk('div', 'pst', side.title || ('Option ' + (i + 1))));
+        var items = (side.items || []).map(function (it) { return '✓  ' + it; }).join('\n');
+        var body = mk('div', 'psi', items);
+        body.style.whiteSpace = 'pre-line';
+        box.appendChild(body);
+        cmp.appendChild(box);
+      });
+      var vs = mk('div', 'ppt-vs', 'VS');
+      vs.style.background = '#' + theme.ink;
+      cmp.appendChild(vs);
+      el.appendChild(cmp);
+    } else if (slide.type === 'table' && slide.headers && slide.headers.length) {
+      var tbl = document.createElement('table');
+      tbl.className = 'ppt-table';
+      var thead = document.createElement('thead');
+      var htr = document.createElement('tr');
+      slide.headers.forEach(function (h) {
+        var th = document.createElement('th');
+        th.textContent = h;
+        th.style.background = '#' + theme.accent;
+        th.style.color = '#fff';
+        htr.appendChild(th);
+      });
+      thead.appendChild(htr);
+      tbl.appendChild(thead);
+      var tbody = document.createElement('tbody');
+      (slide.rows || []).forEach(function (row, ri) {
+        var tr = document.createElement('tr');
+        if (ri % 2 === 1) tr.style.background = '#' + theme.card;
+        row.forEach(function (c) {
+          var td = document.createElement('td');
+          td.textContent = c;
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      el.appendChild(tbl);
+    } else if (slide.points && slide.points.length) {
+      var grid = mk('div', 'ppt-cards');
+      var n = slide.points.length;
+      grid.style.gridTemplateColumns = n <= 2 ? '1fr' : '1fr 1fr';
+      slide.points.forEach(function (p) {
+        var card = mk('div', 'ppt-card');
+        card.style.background = '#' + theme.card;
+        card.style.borderLeftColor = '#' + theme.accent;
+        if (p.metric) {
+          var met = mk('div', 'pc-metric', p.metric);
+          met.style.color = '#' + theme.accent;
+          card.appendChild(met);
+        }
+        card.appendChild(mk('div', 'pc-head', p.headline || ''));
+        if (p.detail) card.appendChild(mk('div', 'pc-detail', p.detail));
+        grid.appendChild(card);
+      });
+      el.appendChild(grid);
+    } else if (slide.subtitle) {
+      var st3 = mk('div', 'ps-sub', slide.subtitle);
+      st3.style.cssText = 'font-size:clamp(13px,1.4vw,19px);color:#' + theme.muted + ';line-height:1.4';
+      el.appendChild(st3);
+    }
+    return el;
+  }
+
+  function renderPptxPreview(data) {
+    var bodyEl = $('filePreviewBody');
+    var metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    var slides = data.slides || [];
+    var theme = data.theme || {};
+    if (!slides.length) {
+      var empty = document.createElement('div');
+      empty.className = 'file-preview-empty';
+      empty.textContent = 'This presentation has no slides.';
+      bodyEl.appendChild(empty);
+      return;
+    }
+    if (metaEl) {
+      metaEl.textContent = (data.title || 'Presentation') + ' · ' +
+        (theme.name || '') + ' theme · ' + slides.length + ' slides';
+    }
+    var wrap = document.createElement('div');
+    wrap.className = 'ppt-preview';
+    var thumbs = document.createElement('div');
+    thumbs.className = 'ppt-thumbs';
+    var main = document.createElement('div');
+    main.className = 'ppt-main';
+    var stage = document.createElement('div');
+    stage.className = 'ppt-stage';
+    var nav = document.createElement('div');
+    nav.className = 'ppt-nav';
+    var info = document.createElement('span');
+    info.className = 'pn-info';
+    var btns = document.createElement('span');
+    btns.className = 'ppt-navbtns';
+    var prevBtn = document.createElement('button');
+    prevBtn.type = 'button'; prevBtn.className = 'ppt-navbtn'; prevBtn.textContent = '← Prev';
+    var nextBtn = document.createElement('button');
+    nextBtn.type = 'button'; nextBtn.className = 'ppt-navbtn'; nextBtn.textContent = 'Next →';
+    btns.appendChild(prevBtn);
+    btns.appendChild(nextBtn);
+    nav.appendChild(info);
+    nav.appendChild(btns);
+    var notesBox = document.createElement('div');
+    notesBox.className = 'ppt-notes';
+    main.appendChild(stage);
+    main.appendChild(nav);
+    main.appendChild(notesBox);
+    wrap.appendChild(thumbs);
+    wrap.appendChild(main);
+    bodyEl.appendChild(wrap);
+
+    var current = 0;
+    var thumbBtns = [];
+    function show(i) {
+      current = Math.max(0, Math.min(slides.length - 1, i));
+      stage.innerHTML = '';
+      stage.appendChild(pptSlideEl(slides[current], theme, current));
+      thumbBtns.forEach(function (b, bi) { b.classList.toggle('active', bi === current); });
+      info.textContent = 'Slide ' + (current + 1) + ' of ' + slides.length;
+      prevBtn.disabled = current === 0;
+      nextBtn.disabled = current === slides.length - 1;
+      var note = slides[current].notes || '';
+      notesBox.innerHTML = '';
+      var b = document.createElement('b');
+      b.textContent = 'Speaker notes: ';
+      notesBox.appendChild(b);
+      notesBox.appendChild(document.createTextNode(note || 'No speaker notes for this slide.'));
+    }
+    slides.forEach(function (s, i) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ppt-thumb';
+      btn.title = s.title || ('Slide ' + (i + 1));
+      var t = document.createElement('span');
+      t.className = 'pt-title';
+      t.textContent = s.title || s.text || '';
+      t.style.color = (s.type === 'title' || s.type === 'section' || s.type === 'quote')
+        ? '#' + theme.on_bg : '#' + theme.ink;
+      btn.style.background = '#' + ((s.type === 'title' || s.type === 'section' || s.type === 'quote')
+        ? theme.bg : theme.surface);
+      var num = document.createElement('span');
+      num.className = 'pt-num';
+      num.textContent = String(i + 1);
+      btn.appendChild(t);
+      btn.appendChild(num);
+      btn.addEventListener('click', function () { show(i); });
+      thumbs.appendChild(btn);
+      thumbBtns.push(btn);
+    });
+    prevBtn.addEventListener('click', function () { show(current - 1); });
+    nextBtn.addEventListener('click', function () { show(current + 1); });
+    show(0);
+  }
+
+  function el(tag, cls, txt) {
+    var d = document.createElement(tag);
+    if (cls) d.className = cls;
+    if (txt !== undefined && txt !== null) d.textContent = txt;
+    return d;
+  }
+
+  function renderFlowchartPreview(data) {
+    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    if (metaEl) metaEl.textContent = (data.title || 'Flowchart') + ' · ' +
+      (data.nodes ? data.nodes.length : 0) + ' steps';
+    var wrap = el('div', 'fc-wrap');
+    var TYPE_COLORS = { start: '#1e7040', end: '#b03a2e', decision: '#f4a261',
+                        process: '#1b9aaa', input: '#9b5de5', output: '#2e9e6b', document: '#8d99ae' };
+    var nodes = data.nodes || [], edges = data.edges || [];
+    var byId = {};
+    nodes.forEach(function (n) { byId[n.id] = n; });
+    // Layer by longest path from roots (same idea as backend layout).
+    var indeg = {}, succ = {};
+    nodes.forEach(function (n) { indeg[n.id] = 0; succ[n.id] = []; });
+    edges.forEach(function (e) {
+      if (byId[e.to] && byId[e.from]) { indeg[e.to]++; succ[e.from].push(e.to); }
+    });
+    var depth = {}, queue = [];
+    nodes.forEach(function (n) { depth[n.id] = 0; if (!indeg[n.id]) queue.push(n.id); });
+    if (!queue.length && nodes.length) queue.push(nodes[0].id);
+    var seen = {};
+    queue.forEach(function (id) { seen[id] = true; });
+    for (var qi = 0; qi < queue.length; qi++) {
+      var cur = queue[qi];
+      (succ[cur] || []).forEach(function (nx) {
+        if (!seen[nx]) { seen[nx] = true; depth[nx] = depth[cur] + 1; queue.push(nx); }
+      });
+    }
+    var layers = {};
+    nodes.forEach(function (n) {
+      var d = seen[n.id] ? depth[n.id] : 0;
+      (layers[d] = layers[d] || []).push(n);
+    });
+    var layerKeys = Object.keys(layers).map(Number).sort(function (a, b) { return a - b; });
+    var pos = {};
+    layerKeys.forEach(function (d, di) {
+      var row = layers[d];
+      var col = el('div', 'fc-row');
+      row.forEach(function (n) {
+        var card = el('div', 'fc-node fc-' + (n.type || 'process'));
+        card.style.borderTopColor = TYPE_COLORS[n.type] || TYPE_COLORS.process;
+        card.appendChild(el('div', 'fc-node-label', n.label || ''));
+        if (n.detail) card.appendChild(el('div', 'fc-node-detail', n.detail));
+        col.appendChild(card);
+        pos[n.id] = card;
+      });
+      wrap.appendChild(col);
+      if (di < layerKeys.length - 1) wrap.appendChild(el('div', 'fc-arrow', '↓'));
+    });
+    // Branch edges shown as a compact legend (keeps the visual clean).
+    var branchEdges = edges.filter(function (e) { return e.label; });
+    if (branchEdges.length) {
+      var list = el('div', 'fc-edges');
+      branchEdges.forEach(function (e) {
+        var from = byId[e.from], to = byId[e.to];
+        list.appendChild(el('div', 'fc-edge',
+          (from ? from.label : e.from) + ' → ' + e.label + ' → ' + (to ? to.label : e.to)));
+      });
+      wrap.appendChild(list);
+    }
+    bodyEl.appendChild(wrap);
+  }
+
+  function renderWireframePreview(data) {
+    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    if (metaEl) metaEl.textContent = (data.title || 'Wireframe') + ' · ' + (data.device || 'desktop');
+    var frame = el('div', 'wf-frame');
+    var chrome = el('div', 'wf-chrome');
+    chrome.appendChild(el('span', 'wf-dot'));
+    chrome.appendChild(el('span', 'wf-url', 'route / page'));
+    frame.appendChild(chrome);
+    var inner = el('div', 'wf-inner');
+    var main = el('div', 'wf-main');
+    var side = el('div', 'wf-side');
+    var footer = null;
+    function wfBlock(b) {
+      var block = el('div', 'wf-block wf-' + (b.kind || 'content'));
+      if (b.size) block.classList.add('wf-size-' + b.size);
+      var kind = b.kind || 'content';
+      var detail = (b.detail || '').trim();
+      if (kind === 'nav' && detail) {
+        var links = detail.split('|').map(function (s) { return s.trim(); }).filter(Boolean);
+        if (links.length > 1) {
+          block.appendChild(el('div', 'wf-block-label', b.label || ''));
+          var navRow = el('div', 'wf-navlinks');
+          links.forEach(function (ln) { navRow.appendChild(el('span', 'wf-navlink', ln)); });
+          block.appendChild(navRow);
+          return block;
+        }
+      }
+      block.appendChild(el('div', 'wf-block-label', b.label || ''));
+      if ((kind === 'content' || kind === 'table') && /table\s*:/i.test(detail)) {
+        var cols = detail.replace(/.*table\s*:/i, '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        if (cols.length) {
+          var tbl = document.createElement('table');
+          tbl.className = 'wf-table';
+          var ht = document.createElement('tr');
+          cols.forEach(function (c) { ht.appendChild(el('th', null, c)); });
+          var hd = document.createElement('thead'); hd.appendChild(ht); tbl.appendChild(hd);
+          var bd = document.createElement('tbody');
+          var tr = document.createElement('tr');
+          cols.forEach(function () { tr.appendChild(el('td', null, '…')); });
+          bd.appendChild(tr); tbl.appendChild(bd);
+          block.appendChild(tbl);
+          return block;
+        }
+      }
+      if (kind === 'form' && detail) {
+        detail.split(/[,+]/).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 4)
+          .forEach(function (f) { block.appendChild(el('div', 'wf-field', f)); });
+        return block;
+      }
+      if ((kind === 'stats' || kind === 'card') && detail) {
+        var mets = detail.split(/[,+]/).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 4);
+        if (mets.length > 1) {
+          var row = el('div', 'wf-stats');
+          mets.forEach(function (m) {
+            var cell = el('div', 'wf-stat');
+            cell.appendChild(el('div', 'wf-stat-num', '—'));
+            cell.appendChild(el('div', 'wf-stat-lab', m));
+            row.appendChild(cell);
+          });
+          block.appendChild(row);
+          return block;
+        }
+      }
+      if (kind === 'button' && detail) {
+        var btns = detail.split(/\s+(?:\+|and)\s+/).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 2);
+        if (btns.length) {
+          var brow = el('div', 'wf-btnrow');
+          btns.forEach(function (btn) { brow.appendChild(el('span', 'wf-btn', btn)); });
+          block.appendChild(brow);
+          return block;
+        }
+      }
+      if (detail) block.appendChild(el('div', 'wf-block-detail', detail));
+      return block;
+    }
+    (data.blocks || []).forEach(function (b) {
+      if (b.kind === 'row' && b.children) {
+        var rowEl = el('div', 'wf-row');
+        b.children.forEach(function (child) { rowEl.appendChild(wfBlock(child)); });
+        main.appendChild(rowEl);
+      } else if (b.kind === 'sidebar') {
+        side.appendChild(wfBlock(b));
+      } else if (b.kind === 'footer') {
+        footer = wfBlock(b);
+      } else {
+        main.appendChild(wfBlock(b));
+      }
+    });
+    inner.appendChild(main);
+    if (side.children.length) inner.appendChild(side);
+    frame.appendChild(inner);
+    if (footer) {
+      var footWrap = el('div', 'wf-footwrap');
+      footWrap.appendChild(footer);
+      frame.appendChild(footWrap);
+    }
+    bodyEl.appendChild(frame);
+  }
+
+  function renderSchemaPreview(data) {
+    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    var tables = data.tables || [];
+    if (metaEl) metaEl.textContent = (data.title || 'Database Schema') + ' · ' +
+      tables.length + ' tables · ' + (data.relationships ? data.relationships.length : 0) + ' relationships';
+    var wrap = el('div', 'sch-wrap');
+    tables.forEach(function (t) {
+      var card = el('div', 'sch-table');
+      var head = el('div', 'sch-head', t.name || '');
+      card.appendChild(head);
+      (t.columns || []).forEach(function (c) {
+        var row = el('div', 'sch-col');
+        row.appendChild(el('span', null, c.name || ''));
+        var right = el('span', 'sch-col-side');
+        if (c.pk) right.appendChild(el('span', 'sch-badge pk', 'PK'));
+        if (c.fk) right.appendChild(el('span', 'sch-badge fk', 'FK'));
+        right.appendChild(el('span', 'sch-col-type', c.type || ''));
+        row.appendChild(right);
+        card.appendChild(row);
+      });
+      wrap.appendChild(card);
+    });
+    var rels = data.relationships || [];
+    if (rels.length) {
+      var list = el('div', 'sch-rels');
+      list.appendChild(el('div', 'sch-rels-title', 'Relationships'));
+      rels.forEach(function (r) {
+        list.appendChild(el('div', 'sch-rel', r.from + ' → ' + r.to));
+      });
+      wrap.appendChild(list);
+    }
+    bodyEl.appendChild(wrap);
+  }
+
+  function renderDocPreview(data) {
+    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    if (metaEl) metaEl.textContent = (data.title || 'Document') +
+      (data.sections ? ' · ' + data.sections.length + ' sections' : '');
+    var doc = el('div', 'doc-page');
+    doc.appendChild(el('div', 'doc-title', data.title || 'Document'));
+    if (data.subtitle) doc.appendChild(el('div', 'doc-subtitle', data.subtitle));
+    if (data.author) doc.appendChild(el('div', 'doc-author', data.author));
+    (data.sections || []).forEach(function (s) {
+      if (s.heading) doc.appendChild(el('div', 'doc-h', s.heading));
+      (s.paragraphs || []).forEach(function (p) { doc.appendChild(el('p', 'doc-p', p)); });
+      if (s.bullets && s.bullets.length) {
+        var ul = el('ul', 'doc-ul');
+        s.bullets.forEach(function (b) { ul.appendChild(el('li', null, b)); });
+        doc.appendChild(ul);
+      }
+      if (s.table && s.table.headers) {
+        var tbl = document.createElement('table');
+        tbl.className = 'doc-table';
+        var thead = document.createElement('thead');
+        var htr = document.createElement('tr');
+        s.table.headers.forEach(function (h) { htr.appendChild(el('th', null, h)); });
+        thead.appendChild(htr); tbl.appendChild(thead);
+        var tbody = document.createElement('tbody');
+        (s.table.rows || []).forEach(function (r) {
+          var tr = document.createElement('tr');
+          s.table.headers.forEach(function (_, i) { tr.appendChild(el('td', null, r[i] || '')); });
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        doc.appendChild(tbl);
+      }
+    });
+    bodyEl.appendChild(doc);
+  }
+
+  function renderBrainstormPreview(data) {
+    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    var groups = data.groups || [];
+    var total = groups.reduce(function (a, g) { return a + (g.ideas ? g.ideas.length : 0); }, 0);
+    if (metaEl) metaEl.textContent = (data.title || 'Brainstorm') + ' · ' +
+      groups.length + ' categories · ' + total + ' ideas';
+    var wrap = el('div', 'bs-wrap');
+    if (data.question) wrap.appendChild(el('div', 'bs-question', data.question));
+    groups.forEach(function (g) {
+      var col = el('div', 'bs-group');
+      var head = el('div', 'bs-group-head', g.name || '');
+      head.style.background = '#' + (g.color || '1b9aaa');
+      col.appendChild(head);
+      (g.ideas || []).forEach(function (idea) {
+        var card = el('div', 'bs-idea');
+        card.appendChild(el('div', 'bs-idea-title', idea.title || ''));
+        if (idea.note) card.appendChild(el('div', 'bs-idea-note', idea.note));
+        col.appendChild(card);
+      });
+      wrap.appendChild(col);
+    });
+    bodyEl.appendChild(wrap);
+  }
+
+  function renderProjectPlanPreview(data) {
+    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    if (metaEl) metaEl.textContent = (data.title || 'Project Plan');
+    var wrap = el('div', 'pp-wrap');
+    (data.phases || []).forEach(function (p, pi) {
+      var phase = el('div', 'pp-phase');
+      var head = el('div', 'pp-phase-head');
+      head.appendChild(el('span', 'pp-phase-name', p.name || ('Phase ' + (pi + 1))));
+      if (p.start || p.end) {
+        head.appendChild(el('span', 'pp-phase-dates',
+          (p.start || '?') + ' → ' + (p.end || '?')));
+      }
+      phase.appendChild(head);
+      if (p.goal) phase.appendChild(el('div', 'pp-phase-goal', p.goal));
+      (p.tasks || []).forEach(function (t) {
+        var row = el('div', 'pp-task');
+        var left = el('div', 'pp-task-main');
+        left.appendChild(el('span', 'pp-task-title', t.title || ''));
+        if (t.owner) left.appendChild(el('span', 'pp-task-owner', t.owner));
+        row.appendChild(left);
+        var right = el('div', 'pp-task-side');
+        var dates = (t.start || '') + (t.end ? ' → ' + t.end : '');
+        if (dates.trim()) right.appendChild(el('span', 'pp-task-dates', dates));
+        if (t.days) right.appendChild(el('span', 'pp-dur', t.days + (t.days === '1' ? ' day' : ' days')));
+        if (t.status) right.appendChild(el('span', 'pp-status', t.status));
+        row.appendChild(right);
+        phase.appendChild(row);
+      });
+      wrap.appendChild(phase);
+    });
+    bodyEl.appendChild(wrap);
+  }
+
+  function renderRetroPreview(data) {
+    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    if (metaEl) metaEl.textContent = data.title || 'Retrospective';
+    var wrap = el('div', 'rt-wrap');
+    var colsDef = [
+      ['Went well', 'rt-good', data.went_well || []],
+      ['To improve', 'rt-mid', data.to_improve || []],
+      ['Action items', 'rt-act', data.actions || []],
+    ];
+    colsDef.forEach(function (cd) {
+      var col = el('div', 'rt-col ' + cd[1]);
+      col.appendChild(el('div', 'rt-col-head', cd[0]));
+      cd[2].forEach(function (it) {
+        var card = el('div', 'rt-item');
+        card.appendChild(el('div', 'rt-item-text', it.text || ''));
+        var owner = it.owner || it.detail || '';
+        if (owner) card.appendChild(el('div', 'rt-item-owner', owner));
+        col.appendChild(card);
+      });
+      if (!cd[2].length) col.appendChild(el('div', 'rt-empty', '—'));
+      wrap.appendChild(col);
+    });
+    bodyEl.appendChild(wrap);
+  }
+
+  function renderSqlPreview(data) {
+    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    if (metaEl) metaEl.textContent = 'SQL schema';
+    var pre = el('pre', 'sql-code', data.text || '');
+    bodyEl.appendChild(pre);
+  }
+
+  function colLetter(i) {
+    var s = '';
+    var n = i + 1;
+    while (n > 0) {
+      var rem = (n - 1) % 26;
+      s = String.fromCharCode(65 + rem) + s;
+      n = Math.floor((n - 1) / 26);
+    }
+    return s;
+  }
+
+  // Empty Excel-like grid for blank sheets: column letters on top,
+  // row numbers down the side, empty cells throughout.
+  function renderSheetGrid(bodyEl, headersIn, rowsIn, colCountIn, rowCountIn) {
+    var headers = headersIn || [];
+    var rows = rowsIn || [];
+    var colCount = Math.max(colCountIn || 0, headers.length, 8);
+    rows.forEach(function (r) { if (r && r.length > colCount) colCount = r.length; });
+    var rowCount = Math.max(rowCountIn || 0, rows.length + (headers.length ? 1 : 0), 20);
+    var table = document.createElement('table');
+    table.className = 'file-preview-table sheet-grid';
+    var thead = document.createElement('thead');
+    var htr = document.createElement('tr');
+    var corner = document.createElement('th');
+    corner.className = 'sheet-corner';
+    htr.appendChild(corner);
+    for (var c = 0; c < colCount; c++) {
+      var cth = document.createElement('th');
+      cth.className = 'sheet-colhead';
+      cth.textContent = colLetter(c);
+      htr.appendChild(cth);
+    }
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = document.createElement('tbody');
+    for (var r = 0; r < rowCount; r++) {
+      var tr = document.createElement('tr');
+      var rn = document.createElement('td');
+      rn.className = 'sheet-rowhead';
+      rn.textContent = String(r + 1);
+      tr.appendChild(rn);
+      for (var cc = 0; cc < colCount; cc++) {
+        var td = document.createElement('td');
+        td.className = 'sheet-cell';
+        if (r === 0 && headers.length) {
+          td.className += ' sheet-header-cell';
+          var hv = headers[cc];
+          td.textContent = hv === null || hv === undefined ? '' : String(hv);
+        } else {
+          var dataRow = headers.length ? r - 1 : r;
+          if (dataRow >= 0 && dataRow < rows.length) {
+            var v = rows[dataRow] ? rows[dataRow][cc] : null;
+            if (typeof v === 'number') td.className += ' num';
+            td.textContent = v === null || v === undefined ? '' : String(v);
+          }
+        }
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    bodyEl.appendChild(table);
+  }
+
+  function renderPreviewData(data) {
+    if (data && data.kind === 'image' && data.data_url) {
+      var bodyEl = $('filePreviewBody');
+      var metaEl = $('filePreviewMeta');
+      if (bodyEl) {
+        bodyEl.innerHTML = '';
+        var img = document.createElement('img');
+        img.className = 'file-preview-img';
+        img.src = data.data_url;
+        img.alt = data.filename || 'screenshot';
+        img.style.cssText = 'width:100%;height:auto;display:block;border-radius:8px';
+        bodyEl.appendChild(img);
+      }
+      if (metaEl) metaEl.textContent = 'Screenshot from the agent’s computer';
+      return;
+    }
+    if (data && data.kind === 'pptx' && data.slides) {
+      renderPptxPreview(data);
+      return;
+    }
+    if (data && data.kind === 'flowchart' && data.nodes) { renderFlowchartPreview(data); return; }
+    if (data && data.kind === 'wireframe' && data.blocks) { renderWireframePreview(data); return; }
+    if (data && data.kind === 'schema' && data.tables) { renderSchemaPreview(data); return; }
+    if (data && (data.kind === 'document' || data.kind === 'project_brief') && data.sections) { renderDocPreview(data); return; }
+    if (data && data.kind === 'brainstorm' && data.groups) { renderBrainstormPreview(data); return; }
+    if (data && data.kind === 'project_plan' && data.phases) { renderProjectPlanPreview(data); return; }
+    if (data && data.kind === 'retro' && (data.went_well || data.actions)) { renderRetroPreview(data); return; }
+    if (data && data.kind === 'sql' && typeof data.text === 'string') { renderSqlPreview(data); return; }
+    var bodyEl = $('filePreviewBody');
+    var metaEl = $('filePreviewMeta');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '';
+    var headers = data.headers || [];
+    var rows = data.rows || [];
+    if (metaEl) {
+      var total = typeof data.total_rows === 'number' ? data.total_rows : rows.length;
+      metaEl.textContent = (data.sheet ? 'Sheet: ' + data.sheet + ' · ' : '') +
+        'Showing ' + rows.length + ' of ' + total + ' rows';
+    }
+    var headersBlank = headers.every(function (h) {
+      return h === null || h === undefined || String(h).trim() === '';
+    });
+    if (!rows.length && headersBlank) {
+      // Blank spreadsheet: draw the empty Excel-like grid (columns + rows).
+      // A truly empty sheet can still report one '' header cell, so check
+      // every header is blank rather than just the array being empty.
+      renderSheetGrid(bodyEl, [], [], 8, 20);
+      return;
+    }
+    var table = document.createElement('table');
+    table.className = 'file-preview-table';
+    var thead = document.createElement('thead');
+    var htr = document.createElement('tr');
+    headers.forEach(function (h) {
+      var th = document.createElement('th');
+      th.textContent = h === null || h === undefined ? '' : String(h);
+      htr.appendChild(th);
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = document.createElement('tbody');
+    rows.forEach(function (row) {
+      var tr = document.createElement('tr');
+      headers.forEach(function (_, idx) {
+        var td = document.createElement('td');
+        var v = row[idx];
+        if (typeof v === 'number') td.className = 'num';
+        td.textContent = v === null || v === undefined ? '' : String(v);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    bodyEl.appendChild(table);
+  }
+
+  function wireFilePreview() {
+    var pane = $('filePreviewPane');
+    if (!pane || pane.dataset.wired === '1') return;
+    pane.dataset.wired = '1';
+    var closeBtn = $('filePreviewCloseBtn');
+    if (closeBtn) closeBtn.addEventListener('click', closeFilePreview);
+    var dlBtn = $('filePreviewDlBtn');
+    if (dlBtn) dlBtn.addEventListener('click', function () {
+      if (openPreview.att) downloadAttachment(openPreview.att);
+    });
+    var copyBtn = $('filePreviewCopyBtn');
+    if (copyBtn) copyBtn.addEventListener('click', function () {
+      if (!openPreview.att || !state.workspace) return;
+      var url = location.origin + API.base + '/workspaces/' + state.workspace.id + '/agent-files/' + openPreview.att.id + '/download';
+      function done() { toast('Download link copied'); }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done).catch(function () { toast(url); });
+      } else {
+        toast(url);
+      }
+    });
+    var resizer = $('filePreviewResizer');
+    if (resizer) {
+      resizer.addEventListener('pointerdown', function (ev2) {
+        ev2.preventDefault();
+        var startX = ev2.clientX;
+        var startW = pane.getBoundingClientRect().width;
+        function move(ev3) {
+          var next = Math.round(startW + (startX - ev3.clientX));
+          var maxW = Math.round(window.innerWidth * 0.78);
+          next = Math.max(340, Math.min(maxW, next));
+          openPreview.width = next;
+          pane.style.flexBasis = next + 'px';
+        }
+        function up() {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+        }
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+      });
+    }
+  }
+
+  function downloadAttachment(att) {
+    if (!att || !state.workspace || !att.id) return;
+    var url = API.base + '/workspaces/' + state.workspace.id + '/agent-files/' + att.id + '/download';
+    var token = API.getToken ? API.getToken() : null;
+    fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+      .then(function (resp) {
+        if (!resp.ok) {
+          return resp.json().then(function (j) {
+            var m = j && j.error && j.error.message;
+            throw new Error(m ? ('Download failed: ' + m) : ('Download failed (' + resp.status + ')'));
+          }).catch(function (e2) {
+            if (e2 && e2.message && e2.message.indexOf('Download failed') === 0) throw e2;
+            throw new Error('Download failed (' + resp.status + ')');
+          });
+        }
+        return resp.blob();
+      })
+      .then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = att.filename || att.name || 'data.xlsx';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+      })
+      .catch(function (err) {
+        if (err && (err.message === 'Failed to fetch' || err.name === 'TypeError')) {
+          toast('Could not reach the server — is the backend running on port 8000?');
+        } else {
+          toast(err.message || 'Download failed');
+        }
+      });
+  }
+
+  function messageRow(msg) {
+    var authorName = displayName(msg.author_id);
+    var agent = state.agentBySystemUser[msg.author_id];
+    var row = document.createElement('div');
+    row.className = 'msg-row';
+    row.dataset.messageId = msg.id;
+
+    var avatar = document.createElement('div');
+    avatar.className = 'user-avatar';
+    avatar.textContent = agent ? initials(agent.name) : initials(authorName);
+    if (agent) avatar.style.background = (agent.profile_color || '#7c5cff') + '33';
+    row.appendChild(avatar);
+
+    var wrap = document.createElement('div');
+    var head = document.createElement('div');
+    head.className = 'msg-head';
+    var author = document.createElement('span');
+    author.className = 'msg-author';
+    author.textContent = authorName + (agent ? ' (agent)' : (state.me && msg.author_id === state.me.user_id ? ' (you)' : ''));
+    var time = document.createElement('span');
+    time.className = 'msg-time';
+    time.textContent = fmtTime(msg.created_at);
+    head.appendChild(author);
+    head.appendChild(time);
+
+    var body = document.createElement('div');
+    body.className = 'msg-body';
+    body.textContent = msg.body || '';
+
+    // File attachments (e.g. agent-generated .xlsx) — chip with Open /
+    // link / download actions, like the reference file header.
+    if (msg.attachments && msg.attachments.length) {
+      msg.attachments.forEach(function (att) {
+        if (!att || !att.id) return;
+        var isShowing = openPreview.att && String(openPreview.att.id) === String(att.id);
+        var wrap = document.createElement('div');
+        wrap.className = 'msg-attachment no-drag';
+        wrap.dataset.attId = att.id;
+        wrap.title = att.filename || att.name || 'file';
+
+        var icon = document.createElement('span');
+        icon.className = 'msg-attachment-icon';
+        var iconInfo = attIconInfo(att);
+        icon.textContent = iconInfo.label;
+        if (iconInfo.cls) icon.classList.add(iconInfo.cls);
+        var label = document.createElement('span');
+        label.className = 'msg-attachment-name';
+        label.textContent = att.filename || att.name || 'Download file';
+
+        var openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'msg-attachment-open' + (isShowing ? ' showing' : '');
+        openBtn.textContent = isShowing ? 'Showing' : 'Open';
+        openBtn.setAttribute('aria-expanded', isShowing ? 'true' : 'false');
+        openBtn.title = 'Preview on the right';
+        openBtn.addEventListener('click', function (ev2) {
+          ev2.stopPropagation();
+          openFilePreview(att);
+        });
+
+        var linkBtn = document.createElement('button');
+        linkBtn.type = 'button';
+        linkBtn.className = 'msg-attachment-btn';
+        linkBtn.title = 'Copy download link';
+        linkBtn.setAttribute('aria-label', 'Copy download link');
+        linkBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg>';
+        linkBtn.addEventListener('click', function (ev2) {
+          ev2.stopPropagation();
+          if (!state.workspace) return;
+          var url = location.origin + API.base + '/workspaces/' + state.workspace.id + '/agent-files/' + att.id + '/download';
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).then(function () { toast('Download link copied'); }).catch(function () { toast(url); });
+          } else {
+            toast(url);
+          }
+        });
+
+        var dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'msg-attachment-btn';
+        dlBtn.title = 'Download ' + (att.filename || att.name || 'file');
+        dlBtn.setAttribute('aria-label', 'Download file');
+        dlBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M4 21h16"/></svg>';
+        dlBtn.addEventListener('click', function (ev2) {
+          ev2.stopPropagation();
+          downloadAttachment(att);
+        });
+
+        var actions = document.createElement('span');
+        actions.className = 'msg-attachment-actions';
+        actions.appendChild(openBtn);
+        actions.appendChild(linkBtn);
+        actions.appendChild(dlBtn);
+
+        wrap.appendChild(icon);
+        wrap.appendChild(label);
+        wrap.appendChild(actions);
+        body.appendChild(document.createElement('br'));
+        body.appendChild(wrap);
+      });
+    }
+
+    if (msg.pinned_at) {
+      var pin = document.createElement('div');
+      pin.className = 'msg-pin-note';
+      pin.textContent = 'Pinned';
+      pin.style.cssText = 'font-size:11px;opacity:.65;margin-top:2px';
+      wrap.appendChild(pin);
+    }
+
+    wrap.appendChild(head);
+    wrap.appendChild(body);
+    row.appendChild(wrap);
+    row.tabIndex = 0;
+    row.title = 'Double-click to pin/unpin';
+    row.addEventListener('dblclick', function () { togglePin(msg); });
+    return row;
+  }
+
+  function dayLabel(ts) {
+    var d = new Date(ts), now = new Date();
+    var day = 86400000;
+    var startOf = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    var diff = startOf(now) - startOf(d);
+    if (diff === 0) return 'TODAY';
+    if (diff === day) return 'YESTERDAY';
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return (months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear()).toUpperCase();
+  }
+
+  // ---- agent "thinking" rows -------------------------------------------
+  // While an agent run is queued/running for the open conversation, show a
+  // row under the messages: agent avatar + name, animated dots, elapsed
+  // time, and a real Stop (POST .../agent-runs/{id}/cancel). Driven by
+  // agent_run WS events broadcast from the engine (start + finish).
+  var THINKING_MAX_MS = 120000;
+
+  function agentById(id) {
+    return (state.agents || []).filter(function (a) { return String(a.id) === String(id); })[0] || null;
+  }
+
+  var workBoard = { runId: null, agentId: null, steps: [], started_at: 0, finished: null, computerUrl: null, computerAgentId: null };
+
+  function toolStepLabel(tool) {
+    var map = {
+      browser_navigate: 'Opening a page in its computer',
+      browser_read: 'Reading the page',
+      browser_click: 'Clicking on its computer',
+      browser_type: 'Typing into the page',
+      browser_screenshot: 'Taking a screenshot',
+      browser_wait: 'Waiting for the page',
+      list_tasks: 'Checking workspace tasks',
+      create_task: 'Creating a task',
+      update_task_status: 'Updating a task',
+    };
+    return map[tool] || ('Running ' + String(tool || 'a tool').replace(/_/g, ' '));
+  }
+
+  function thinkingRow(runId, info) {
+    var agent = agentById(info.agent_id);
+    var name = agent ? agent.name : 'Agent';
+    var row = document.createElement('div');
+    row.className = 'msg-row agent-thinking';
+    row.dataset.runId = runId;
+    row.setAttribute('aria-live', 'polite');
+
+    var avatar = document.createElement('div');
+    avatar.className = 'user-avatar';
+    avatar.textContent = initials(name);
+    if (agent) avatar.style.background = (agent.profile_color || '#7c5cff') + '33';
+    row.appendChild(avatar);
+
+    var card = document.createElement('div');
+    card.className = 'agent-working-card';
+    var main = document.createElement('div');
+    main.className = 'agent-working-main';
+
+    var top = document.createElement('div');
+    top.className = 'agent-working-top';
+    var nameEl = document.createElement('span');
+    nameEl.className = 'agent-working-name';
+    nameEl.textContent = name;
+    top.appendChild(nameEl);
+    var badge = document.createElement('span');
+    badge.className = 'agent-working-badge' + (info.status === 'queued' ? ' queued' : '');
+    badge.innerHTML = '<i></i>';
+    var badgeText = document.createElement('span');
+    badgeText.className = 'agent-working-badge-text';
+    badgeText.textContent = info.status === 'queued' ? 'Queued' : 'Working';
+    badge.appendChild(badgeText);
+    top.appendChild(badge);
+    var elapsed = document.createElement('span');
+    elapsed.className = 'msg-time thinking-elapsed';
+    elapsed.textContent = 'just now';
+    top.appendChild(elapsed);
+    main.appendChild(top);
+
+    var task = document.createElement('div');
+    task.className = 'agent-working-task';
+    var taskText = document.createElement('span');
+    taskText.className = 'working-task-text';
+    taskText.textContent = cleanTaskText(info.prompt || '');
+    task.appendChild(taskText);
+    var suffix = document.createElement('span');
+    suffix.className = 'working-task-suffix';
+    suffix.textContent = info.status === 'queued' ? ' · Queued…' : ' · Thinking.';
+    task.appendChild(suffix);
+    var dots = document.createElement('span');
+    dots.className = 'thinking-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    task.appendChild(dots);
+    main.appendChild(task);
+    card.appendChild(main);
+
+    var actions = document.createElement('div');
+    actions.className = 'agent-working-actions';
+
+    var view = document.createElement('button');
+    view.type = 'button';
+    view.className = 'working-view-btn';
+    view.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+    var viewLabel = document.createElement('span');
+    viewLabel.textContent = 'View';
+    view.appendChild(viewLabel);
+    view.title = 'See what ' + name + ' is doing';
+    view.setAttribute('aria-label', 'View what ' + name + ' is doing');
+    view.addEventListener('click', function () {
+      openWorkBoard(runId, info);
+      refreshViewButtons();
+    });
+    actions.appendChild(view);
+
+    var stop = document.createElement('button');
+    stop.type = 'button';
+    stop.className = 'working-stop-btn thinking-stop';
+    stop.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+    var stopLabel = document.createElement('span');
+    stopLabel.textContent = 'Stop';
+    stop.appendChild(stopLabel);
+    stop.title = 'Stop this run';
+    stop.setAttribute('aria-label', 'Stop ' + name + ' reply');
+    stop.addEventListener('click', function () {
+      stopAgentRun(runId, row);
+    });
+    actions.appendChild(stop);
+    card.appendChild(actions);
+    row.appendChild(card);
+    return row;
+  }
+
+  function cleanTaskText(text) {
+    var t = String(text || '').trim();
+    t = t.replace(/@[\w.-]+/g, '').replace(/\s+/g, ' ').trim();
+    if (!t) return 'Working on your request';
+    return t;
+  }
+
+  function refreshViewButtons() {
+    document.querySelectorAll('.agent-thinking').forEach(function (row) {
+      var btn = row.querySelector('.working-view-btn');
+      if (!btn) return;
+      var showing = workBoard.runId && String(workBoard.runId) === String(row.dataset.runId);
+      btn.classList.toggle('showing', !!showing);
+      var label = btn.querySelector('span');
+      if (label) label.textContent = showing ? 'Showing' : 'View';
+    });
+  }
+
+  function recordWorkStep(runId, tool, when) {
+    var info = state.agentRuns[runId];
+    var step = { tool: tool, label: toolStepLabel(tool), at: when || new Date().toISOString() };
+    if (workBoard.runId && String(workBoard.runId) === String(runId)) {
+      workBoard.steps.push(step);
+      renderWorkBoard(false);
+      maybeLoadWorkBoardScreen(info ? info.agent_id : workBoard.agentId);
+      return;
+    }
+    if (info) {
+      if (!info.steps) info.steps = [];
+      info.steps.push(step);
+    }
+  }
+
+  function openWorkBoard(runId, info) {
+    info = info || state.agentRuns[runId] || {};
+    var agent = agentById(info.agent_id);
+    workBoard.runId = runId;
+    workBoard.agentId = info.agent_id || null;
+    workBoard.prompt = info.prompt || '';
+    workBoard.started_at = info.started_at || Date.now();
+    workBoard.finished = null;
+    workBoard.steps = (info.steps || []).slice();
+    workBoard.computerUrl = null;
+    workBoard.computerAgentId = null;
+    // Same single right panel as the file preview: board replaces file.
+    openPreview.att = null;
+    refreshAttachmentButtons();
+    showSidePane('board');
+    var nameEl = $('workBoardName');
+    if (nameEl) nameEl.textContent = agent ? agent.name : 'Agent';
+    renderWorkBoard(false);
+    maybeLoadWorkBoardScreen(workBoard.agentId);
+  }
+
+  function closeWorkBoard() {
+    showSidePane(null);
+    workBoard.runId = null;
+    refreshViewButtons();
+  }
+
+  function renderWorkBoard(keepScreen) {
+    var pane = $('sidePane');
+    if (!pane || pane.hidden || !workBoard.runId) return;
+    var info = state.agentRuns[workBoard.runId] || {};
+    var agent = agentById(workBoard.agentId || info.agent_id);
+    var sub = $('workBoardSub');
+    var dot = $('workBoardDot');
+    if (sub) {
+      if (workBoard.finished) {
+        sub.textContent = workBoard.finished.label;
+        sub.className = 'work-board-sub ' + workBoard.finished.cls;
+      } else {
+        sub.textContent = info.status === 'queued' ? 'Queued…' : 'Working · ' + elapsedLabel(workBoard.started_at || info.started_at);
+        sub.className = 'work-board-sub';
+      }
+    }
+    if (dot) dot.className = 'work-board-dot' + (workBoard.finished ? ' ' + workBoard.finished.cls : '');
+    var taskEl = $('workBoardTask');
+    if (taskEl) taskEl.textContent = cleanTaskText(info.prompt || workBoard.prompt || '');
+    var stepsEl = $('workBoardSteps');
+    if (stepsEl) {
+      stepsEl.innerHTML = '';
+      workBoard.steps.forEach(function (s, i) {
+        var row = document.createElement('div');
+        row.className = 'work-step' + (String(s.tool || '').indexOf('browser_') === 0 ? ' browser' : '') + (i < workBoard.steps.length - 1 || workBoard.finished ? ' done' : '');
+        var icon = document.createElement('span');
+        icon.className = 'work-step-icon';
+        icon.textContent = (i < workBoard.steps.length - 1 || workBoard.finished) ? '✓' : (String(s.tool || '').indexOf('browser_') === 0 ? '◉' : '•');
+        row.appendChild(icon);
+        row.appendChild(document.createTextNode(s.label));
+        if (s.at) {
+          var t = document.createElement('span');
+          t.className = 'work-step-time';
+          t.textContent = new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          row.appendChild(t);
+        }
+        stepsEl.appendChild(row);
+      });
+    }
+    var emptyEl = $('workBoardEmpty');
+    if (emptyEl) emptyEl.hidden = workBoard.steps.length > 0;
+    var stopBtn = $('workBoardStop');
+    if (stopBtn) stopBtn.disabled = !!workBoard.finished;
+  }
+
+  function elapsedLabel(startedAt) {
+    if (!startedAt) return 'just now';
+    var secs = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    return secs < 5 ? 'just now' : secs + 's';
+  }
+
+  function maybeLoadWorkBoardScreen(agentId) {
+    if (!agentId || !state.workspace || !API.getAgentComputer) return;
+    if (workBoard.computerAgentId && String(workBoard.computerAgentId) === String(agentId)) return;
+    API.getAgentComputer(state.workspace.id, agentId).then(function (r) {
+      var comp = r && r.computer;
+      workBoard.computerAgentId = agentId;
+      var screen = $('workBoardScreen');
+      var label = $('workBoardScreenLabel');
+      if (!screen) return;
+      if (comp && (comp.status === 'active' || comp.status === 'starting') && comp.live_url) {
+        screen.innerHTML = '';
+        var frame = document.createElement('iframe');
+        frame.src = comp.live_url;
+        frame.title = 'Agent computer';
+        frame.setAttribute('allow', 'fullscreen');
+        screen.appendChild(frame);
+        screen.hidden = false;
+        if (label) label.hidden = false;
+      } else {
+        screen.hidden = true;
+        if (label) label.hidden = true;
+      }
+    }).catch(function () { /* screen is a bonus; steps still show */ });
+  }
+
+  function finishWorkBoard(runId, status) {
+    if (!workBoard.runId || String(workBoard.runId) !== String(runId)) return;
+    var labels = {
+      succeeded: ['Done — reply posted in chat', 'done'],
+      cancelled: ['Stopped', 'failed'],
+      failed: ['Failed — see Activity for details', 'failed'],
+    };
+    var picked = labels[String(status || '').toLowerCase()] || ['Finished', 'done'];
+    workBoard.finished = { label: picked[0], cls: picked[1] };
+    renderWorkBoard(true);
+  }
+
+  function renderThinkingRows() {
+    var container = $('messages');
+    if (!container) return;
+    Object.keys(state.agentRuns).forEach(function (runId) {
+      if (container.querySelector('.agent-thinking[data-run-id="' + runId + '"]')) return;
+      container.appendChild(thinkingRow(runId, state.agentRuns[runId]));
+    });
+    var scroller = $('panelScroll');
+    if (scroller && Object.keys(state.agentRuns).length) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+  }
+
+  function pruneThinkingRows(validIds) {
+    var container = $('messages');
+    if (!container) return;
+    container.querySelectorAll('.agent-thinking').forEach(function (row) {
+      if (!validIds[row.dataset.runId]) row.remove();
+    });
+  }
+
+  function upsertAgentRun(runId, data) {
+    if (!runId) return;
+    var status = String(data.status || '').toLowerCase();
+    var active = status === 'running' || status === 'queued';
+    if (active) {
+      var existing = state.agentRuns[runId];
+      state.agentRuns[runId] = {
+        agent_id: data.agent_id || (existing && existing.agent_id),
+        status: status,
+        prompt: data.prompt || (existing && existing.prompt) || '',
+        tools_used: data.tools_used || (existing && existing.tools_used) || [],
+        steps: (existing && existing.steps) || [],
+        started_at: existing ? existing.started_at : Date.now()
+      };
+      renderThinkingRows();
+      if (workBoard.runId && String(workBoard.runId) === String(runId)) renderWorkBoard(false);
+      refreshViewButtons();
+    } else {
+      finishWorkBoard(runId, status || 'finished');
+      delete state.agentRuns[runId];
+      var valid = {};
+      Object.keys(state.agentRuns).forEach(function (id) { valid[id] = true; });
+      pruneThinkingRows(valid);
+      // Terminal event without a message payload (failed/cancelled/no-text):
+      // resync so the conversation matches the server exactly.
+      if (!data.message_id && state.activeChannelId) loadMessages(state.activeChannelId);
+    }
+  }
+
+  function stopAgentRun(runId, row) {
+    if (!state.workspace) return;
+    var btn = row ? row.querySelector('.thinking-stop') : null;
+    var label = btn ? btn.querySelector('span') : null;
+    if (btn) btn.disabled = true;
+    if (label) label.textContent = 'Stopping…';
+    API.cancelAgentRun(state.workspace.id, runId).then(function () {
+      toast('Stopped — the agent reply was cancelled');
+      upsertAgentRun(runId, { status: 'cancelled' });
+    }).catch(function (err) {
+      if (btn) btn.disabled = false;
+      if (label) label.textContent = 'Stop';
+      toast('Could not stop: ' + err.message);
+    });
+  }
+
+  function wireWorkBoard() {
+    var closeBtn = $('workBoardCloseBtn');
+    if (closeBtn && closeBtn.dataset.wired !== '1') {
+      closeBtn.dataset.wired = '1';
+      closeBtn.addEventListener('click', closeWorkBoard);
+    }
+    var stopBtn = $('workBoardStop');
+    if (stopBtn && stopBtn.dataset.wired !== '1') {
+      stopBtn.dataset.wired = '1';
+      stopBtn.addEventListener('click', function () {
+        if (!workBoard.runId) return;
+        var row = document.querySelector('.agent-thinking[data-run-id="' + workBoard.runId + '"]');
+        stopAgentRun(workBoard.runId, row);
+      });
+    }
+  }
+
+  setInterval(function () {
+    var container = $('messages');
+    if (workBoard.runId) renderWorkBoard(false);
+    if (!container || !Object.keys(state.agentRuns).length) return;
+    var now = Date.now();
+    Object.keys(state.agentRuns).forEach(function (runId) {
+      var info = state.agentRuns[runId];
+      var row = container.querySelector('.agent-thinking[data-run-id="' + runId + '"]');
+      if (!row) return;
+      var secs = Math.max(0, Math.floor((now - info.started_at) / 1000));
+      var el = row.querySelector('.thinking-elapsed');
+      if (el) el.textContent = secs < 5 ? 'just now' : secs + 's';
+      if (now - info.started_at > THINKING_MAX_MS) {
+        delete state.agentRuns[runId];
+        row.remove();
+        if (state.activeChannelId) loadMessages(state.activeChannelId);
+      }
+    });
+  }, 1000);
+
+  function renderMessages() {
+    var container = $('messages');
+    if (!container) return;
+    container.innerHTML = '';
+    var top = state.messages.filter(function (m) { return !m.parent_id; });
+    if (!top.length) {
+      var empty = el('div', 'msg-text', 'No messages yet. Say hello below.');
+      empty.style.opacity = '.65';
+      container.appendChild(empty);
+    } else {
+      var lastDay = null;
+      top.forEach(function (m) {
+        var label = dayLabel(m.created_at);
+        if (label !== lastDay) {
+          lastDay = label;
+          var divider = document.createElement('div');
+          divider.className = 'day-divider';
+          var line1 = document.createElement('span'); line1.className = 'day-line';
+          var txt = document.createElement('span'); txt.className = 'day-text'; txt.textContent = label;
+          var line2 = document.createElement('span'); line2.className = 'day-line';
+          divider.appendChild(line1); divider.appendChild(txt); divider.appendChild(line2);
+          container.appendChild(divider);
+        }
+        container.appendChild(messageRow(m));
+      });
+    }
+    renderThinkingRows();
+    var scroller = $('panelScroll');
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  function loadMessages(conversationId) {
+    return API.listMessages(state.workspace.id, conversationId, { limit: 100 })
+      .then(function (msgs) {
+        state.messages = msgs || [];
+        renderMessages();
+        return state.messages;
+      })
+      .catch(function (err) {
+        toast('Could not load messages: ' + err.message);
+        return [];
+      });
+  }
+
+  function loadPinned(conversationId) {
+    return API.listPinned(state.workspace.id, conversationId).then(function (msgs) {
+      var list = $('pinnedList');
+      if (list) {
+        list.innerHTML = '';
+        (msgs || []).forEach(function (m) {
+          var item = document.createElement('div');
+          item.className = 'pinned-item';
+          var av = document.createElement('div');
+          av.className = 'pinned-avatar' + (isAgentUser(m.author_id) ? ' agent' : '');
+          av.textContent = initials(displayName(m.author_id));
+          var body = document.createElement('div');
+          body.className = 'pinned-body';
+          var author = document.createElement('div');
+          author.className = 'pinned-author';
+          author.textContent = displayName(m.author_id);
+          var t = document.createElement('span');
+          t.textContent = fmtTime(m.pinned_at || m.created_at);
+          author.appendChild(t);
+          var txt = document.createElement('div');
+          txt.className = 'pinned-text';
+          txt.textContent = m.body || '';
+          var src = document.createElement('div');
+          src.className = 'pinned-source';
+          src.textContent = 'Pinned in #' + (currentChannelName() || 'channel');
+          body.appendChild(author); body.appendChild(txt); body.appendChild(src);
+          var unpin = document.createElement('button');
+          unpin.type = 'button';
+          unpin.className = 'pinned-unpin';
+          unpin.textContent = 'Unpin';
+          unpin.addEventListener('click', function () {
+            API.unpinMessage(state.workspace.id, conversationId, m.id).then(function () {
+              toast('Message unpinned');
+              loadPinned(conversationId);
+              loadMessages(conversationId);
+            }).catch(function (e) { toast(e.message); });
+          });
+          item.appendChild(av); item.appendChild(body); item.appendChild(unpin);
+          list.appendChild(item);
+        });
+      }
+      var empty = $('pinnedEmpty');
+      if (empty) empty.hidden = (msgs || []).length > 0;
+      return msgs;
+    }).catch(function () { return []; });
+  }
+
+  function togglePin(msg) {
+    if (!state.activeChannelId) return;
+    var call = msg.pinned_at
+      ? API.unpinMessage(state.workspace.id, state.activeChannelId, msg.id)
+      : API.pinMessage(state.workspace.id, state.activeChannelId, msg.id);
+    call.then(function () {
+      toast(msg.pinned_at ? 'Message unpinned' : 'Message pinned');
+      loadMessages(state.activeChannelId);
+      loadPinned(state.activeChannelId);
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function currentChannelName() {
+    var ch = state.channels.filter(function (c) { return c.id === state.activeChannelId; })[0];
+    return ch ? ch.name : null;
+  }
+
+  function openChannel(channelId) {
+    state.activeChannelId = channelId;
+    state.agentRuns = {};
+    var ch = state.channels.filter(function (c) { return c.id === channelId; })[0];
+    if (ch) setChannelHeader(ch.name);
+    renderChannelList();
+    connectWebSocket(channelId);
+    loadMessages(channelId);
+    loadPinned(channelId);
+    loadTasks();
+    loadFiles();
+    loadBrain();
+  }
+
+  function openConversation(convId, name) {
+    state.activeChannelId = convId;
+    state.agentRuns = {};
+    var topicEl2 = $('channelTopic');
+    if (topicEl2) topicEl2.style.display = 'none';
+    setChannelHeader(name || 'Direct message');
+    connectWebSocket(convId);
+    loadMessages(convId);
+    loadPinned(convId);
+    loadTasks();
+  }
+
+  // ---------------- websocket ----------------
+
+  function connectWebSocket(conversationId) {
+    if (state.ws) { try { state.ws.close(); } catch (e) {} state.ws = null; }
+    if (!state.workspace) return;
+    try {
+      var ws = new WebSocket(API.wsUrl(state.workspace.id, conversationId));
+    } catch (e) { return; }
+    state.ws = ws;
+    ws.onopen = function () { state.wsRetry = 0; };
+    ws.onmessage = function (ev) {
+      var data;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (!data || data.type === 'pong') return;
+      // agent_run events (status transitions, no message) drive the
+      // "is thinking…" rows. Status values are lowercase enum strings
+      // (queued/running/succeeded/failed/cancelled) in data.action.
+      if (data.type === 'agent_run_activity') {
+        var actRunId = data.run_id || data.id;
+        if (actRunId && (!data.conversation_id || !state.activeChannelId || String(data.conversation_id) === String(state.activeChannelId))) {
+          var actInfo = state.agentRuns[actRunId];
+          if (actInfo) {
+            actInfo.prompt = data.prompt || actInfo.prompt || '';
+            actInfo.tools_used = data.tools_used || actInfo.tools_used || [];
+            actInfo.agent_id = data.agent_id || actInfo.agent_id;
+          }
+          recordWorkStep(actRunId, data.tool, data.at);
+          if (workBoard.runId && String(workBoard.runId) === String(actRunId)) {
+            workBoard.prompt = data.prompt || workBoard.prompt || '';
+            renderWorkBoard(false);
+          }
+        }
+        return;
+      }
+      if (data.type === 'agent_run' || data.type === 'agent_run.updated' || data.type === 'agent.run.updated') {
+        var runId = data.run_id || data.id;
+        var convId = data.conversation_id;
+        // Only track runs for the conversation currently open.
+        if (runId && (!convId || !state.activeChannelId || String(convId) === String(state.activeChannelId))) {
+          var runStatus = String(data.status || data.action || '').toLowerCase();
+          upsertAgentRun(runId, {
+            status: runStatus,
+            agent_id: data.agent_id,
+            prompt: data.prompt || '',
+            tools_used: data.tools_used || [],
+            message_id: data.message_id || null
+          });
+          if (runStatus === 'failed') toast('Agent run failed — see Activity for details');
+        }
+        return;
+      }
+      // Message lifecycle events: server sends flat fields (message_id/body/…);
+      // some senders nest the payload. Normalize both shapes.
+      var raw = data.message || data.data || data;
+      var msg = {
+        id: raw.id || raw.message_id,
+        conversation_id: raw.conversation_id,
+        author_id: raw.author_id,
+        parent_id: raw.parent_id || null,
+        body: raw.body || '',
+        attachments: raw.attachments || data.attachments || [],
+        created_at: raw.created_at || null,
+        pinned_at: raw.pinned_at || null
+      };
+      if (msg.id && state.activeChannelId) {
+        // Deleted events carry only ids — drop the row if present.
+        if (data.action === 'deleted') {
+          state.messages = state.messages.filter(function (m) { return m.id !== msg.id; });
+          renderMessages();
+          return;
+        }
+        // Ignore events for other conversations (workspace-wide sockets).
+        if (msg.conversation_id && String(msg.conversation_id) !== String(state.activeChannelId)) return;
+        // A reply message from an agent ends its thinking row. On success the
+        // engine broadcasts this as a plain message event (no run status),
+        // so clear any thinking row by this agent here.
+        if (state.agentBySystemUser[msg.author_id]) {
+          var agentId = state.agentBySystemUser[msg.author_id].id;
+          Object.keys(state.agentRuns).forEach(function (rid) {
+            if (String(state.agentRuns[rid].agent_id) === String(agentId)) {
+              finishWorkBoard(rid, 'succeeded');
+              delete state.agentRuns[rid];
+            }
+          });
+        }
+        var exists = state.messages.some(function (m) { return m.id === msg.id; });
+        if (!exists) {
+          state.messages.push(msg);
+          renderMessages();
+          // Agent-delivered files (Excel, PPT, flowchart, wireframe, schema,
+          // docs, screenshots…): open them straight away in the right-side
+          // board preview so whatever the user asked for is on screen.
+          if (state.agentBySystemUser[msg.author_id] && msg.attachments && msg.attachments.length) {
+            msg.attachments.forEach(function (att) {
+              if (att && att.id) openFilePreview(att);
+            });
+          }
+        }
+      }
+    };
+    ws.onclose = function () {
+      if (state.ws !== ws) return;
+      state.wsRetry = Math.min(state.wsRetry + 1, 5);
+      var delay = 1000 * state.wsRetry;
+      setTimeout(function () {
+        if (state.activeChannelId) connectWebSocket(state.activeChannelId);
+      }, delay);
+    };
+  }
+
+  // ---------------- tasks ----------------
+
+  function taskUiStatus(task) {
+    if (task.status === 'done') return 'done';
+    if (task.status === 'cancelled') return 'cancelled';
+    if (task.status === 'in_progress') return 'running';
+    return 'planned';
+  }
+
+  var taskStatusMeta = { running: 'Running', planned: 'Planned', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
+
+  function loadTasks() {
+    if (!state.workspace) return Promise.resolve([]);
+    return API.listTasks(state.workspace.id, { limit: 100 }).then(function (tasks) {
+      state.tasks = tasks || [];
+      renderTasksLive();
+      return state.tasks;
+    }).catch(function () { state.tasks = []; renderTasksLive(); return []; });
+  }
+
+  function renderTasksLive() {
+    renderTasksIntoDom();
+  }
+
+  function renderTasksIntoDom() {
+    var list = $('tasksList');
+    if (!list) return;
+    list.innerHTML = '';
+    var tasks = state.tasks || [];
+    var running = tasks.filter(function (t) { return t.status === 'in_progress'; }).length;
+    var runningEl = $('tasksRunning');
+    if (runningEl) {
+      runningEl.hidden = running === 0;
+      runningEl.innerHTML = '';
+      if (running > 0) {
+        var b = document.createElement('b');
+        b.textContent = running === 1 ? '1 agent is working' : running + ' agents are working';
+        runningEl.appendChild(b);
+        runningEl.appendChild(document.createTextNode(' in this workspace.'));
+      }
+    }
+    tasks.forEach(function (task) {
+      var ui = taskUiStatus(task);
+      var row = document.createElement('div');
+      row.className = 'task-row' + (ui === 'done' ? ' is-done' : '');
+      var agentName = task.assignee_id ? displayName(task.assignee_id) : 'Unassigned';
+      var av = document.createElement('div');
+      av.className = 'task-avatar';
+      av.textContent = initials(agentName);
+      var body = document.createElement('div');
+      body.className = 'task-body';
+      var title = document.createElement('div');
+      title.className = 'task-title' + (ui === 'done' ? ' done' : ui === 'cancelled' ? ' cancelled' : '');
+      title.textContent = task.title;
+      var meta = document.createElement('div');
+      meta.className = 'task-meta';
+      meta.textContent = agentName + ' · ' + (taskStatusMeta[ui] || ui) + (task.priority ? ' · ' + task.priority : '');
+      body.appendChild(title); body.appendChild(meta);
+      var status = document.createElement('span');
+      status.className = 'task-status ' + ui;
+      var dot = document.createElement('span');
+      dot.className = 'dot';
+      status.appendChild(dot);
+      status.appendChild(document.createTextNode(taskStatusMeta[ui] || ui));
+      row.appendChild(av); row.appendChild(body); row.appendChild(status);
+
+      if (ui === 'planned') {
+        var startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.className = 'pinned-unpin';
+        startBtn.textContent = 'Start';
+        startBtn.addEventListener('click', function () {
+          API.updateTask(state.workspace.id, task.id, { status: 'in_progress' })
+            .then(function () { loadTasks(); toast('Task started — "' + task.title + '"'); })
+            .catch(function (e) { toast(e.message); });
+        });
+        row.appendChild(startBtn);
+      } else if (ui === 'running') {
+        var doneBtn = document.createElement('button');
+        doneBtn.type = 'button';
+        doneBtn.className = 'task-check';
+        doneBtn.setAttribute('aria-label', 'Mark done');
+        doneBtn.textContent = '✓';
+        doneBtn.title = 'Mark done';
+        doneBtn.addEventListener('click', function () {
+          API.updateTask(state.workspace.id, task.id, { status: 'done' })
+            .then(function () {
+              loadTasks();
+              toast('Task done — "' + task.title + '"');
+              if (window.AgentArenaAutomations) window.AgentArenaAutomations.refresh();
+            })
+            .catch(function (e) { toast(e.message); });
+        });
+        row.appendChild(doneBtn);
+      }
+      list.appendChild(row);
+    });
+    var empty = $('tasksEmpty');
+    if (empty) empty.hidden = tasks.length > 0;
+  }
+
+  function populateTaskAgentSelect() {
+    var sel = $('taskAgentSelect');
+    if (!sel) return;
+    var current = sel.value;
+    sel.innerHTML = '';
+    var unassigned = document.createElement('option');
+    unassigned.value = '';
+    unassigned.textContent = 'Unassigned';
+    sel.appendChild(unassigned);
+    state.agents.forEach(function (a) {
+      var opt = document.createElement('option');
+      opt.value = a.id;
+      opt.textContent = a.name;
+      sel.appendChild(opt);
+    });
+    if (current) sel.value = current;
+  }
+
+  // Calendar "Agents" filter: real workspace agents only. Replaces the
+  // page's hardcoded sample list and re-renders whenever agents change.
+  function renderCalendarAgentsLive() {
+    var wrap = $('calAgentFilters');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    if (!state.agents.length) {
+      var none = document.createElement('div');
+      none.className = 'cal-check-row';
+      none.style.opacity = '.65';
+      none.textContent = 'No agents yet — create one with + Create.';
+      wrap.appendChild(none);
+      return;
+    }
+    state.agents.forEach(function (a) {
+      var label = document.createElement('label');
+      label.className = 'cal-check-row';
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = true;
+      var box = document.createElement('span');
+      box.className = 'cal-check-box';
+      var av = document.createElement('span');
+      av.className = 'cal-agent-mini';
+      av.style.cssText = 'display:grid;place-items:center;width:20px;height:20px;border-radius:50%;' +
+        'background:' + (a.profile_color || '#7c5cff') + '33;border:1.5px solid ' + (a.profile_color || '#7c5cff') + ';font-size:9px;font-weight:700';
+      av.textContent = initials(a.name);
+      var nm = document.createElement('span');
+      nm.textContent = a.name;
+      label.appendChild(input); label.appendChild(box); label.appendChild(av); label.appendChild(nm);
+      input.addEventListener('change', function () {
+        toast(a.name + ' filter ' + (input.checked ? 'on' : 'off'));
+      });
+      wrap.appendChild(label);
+    });
+  }
+
+  // Computer panel: bound to the first real workspace agent; each agent can
+  // have its own Browser Use cloud computer (Phase 11). The Allow button in
+  // app.js is only a local toggle there — live.js owns the real start/stop
+  // by intercepting it (capture phase) so app.js's toggle never fires.
+  var computerState = { agent: null, computer: null, busy: false, configured: null, autoStart: null, autoStartBusy: false, agentId: null };
+  function renderComputerAgentLive() {
+    var agents = state.agents || [];
+    var sel = $('computerAgentSelect');
+    if (sel) {
+      var current = sel.value;
+      sel.innerHTML = '';
+      agents.forEach(function (a) {
+        var opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.name;
+        sel.appendChild(opt);
+      });
+      sel.hidden = !agents.length;
+      if (computerState.agentId && agents.some(function (a) { return String(a.id) === String(computerState.agentId); })) {
+        sel.value = computerState.agentId;
+      } else if (current && agents.some(function (a) { return String(a.id) === String(current); })) {
+        sel.value = current;
+      }
+      computerState.agentId = sel.value || null;
+    }
+    var first = agents.find(function (a) { return String(a.id) === String(computerState.agentId); }) || agents[0] || null;
+    computerState.agent = first;
+    if (first) computerState.agentId = first.id;
+    window.__computerAgentName = first ? first.name : null;
+    var nameEl = $('computerAgentName');
+    if (nameEl) nameEl.textContent = first ? first.name : 'No agent';
+    refreshComputerPanel();
+  }
+
+  function compEl(tag, cls, txt) {
+    var d = document.createElement(tag);
+    if (cls) d.className = cls;
+    if (txt !== undefined && txt !== null) d.textContent = txt;
+    return d;
+  }
+
+  function computerStatusLabel() {
+    var c = computerState.computer;
+    if (!computerState.agent) return 'No agent selected.';
+    if (computerState.configured === false) return 'Not configured — set BROWSER_USE_API_KEY on the server.';
+    if (!c) return 'No computer started yet.';
+    if (c.status === 'active' || c.status === 'starting') return 'Running';
+    if (c.status === 'stopped') return 'Stopped';
+    if (c.status === 'expired') return 'Timed out';
+    if (c.status === 'error') return 'Error';
+    return c.status;
+  }
+
+  function refreshComputerPanel() {
+    var agent = computerState.agent;
+    var comp = computerState.computer;
+    var allowText = $('computerAllowText');
+    var allowBtn = $('computerAllowBtn');
+    var screenText = $('computerScreenText');
+    var awakeEl = $('computerAwakeMins');
+    var pageEl = document.querySelector('.computer-screen-page');
+    var addrUrlEl = $('computerAddrUrl');
+    var titleEl = $('computerPageTitle');
+    var dotEl = $('computerStatusDot');
+    var statusTextEl = $('computerStatusText');
+    var metaEl = $('computerStatusMeta');
+    var loginProfileEl = $('computerLoginProfile');
+
+    var running = !!(comp && (comp.status === 'active' || comp.status === 'starting'));
+    if (allowText) {
+      if (!agent) allowText.textContent = 'Create an agent to use the computer panel';
+      else if (computerState.busy) allowText.textContent = 'Working…';
+      else if (computerState.configured === false) allowText.textContent = 'Cloud computers are not configured on the server';
+      else if (running) allowText.textContent = agent.name + '’s computer is running';
+      else if (comp && comp.status === 'error') allowText.textContent = 'Computer error — try again';
+      else allowText.textContent = agent.name + ' asks before using your computer';
+    }
+    if (allowBtn) {
+      allowBtn.textContent = computerState.busy ? '…' : (running ? 'Stop' : 'Allow');
+      allowBtn.classList.toggle('on', running);
+      allowBtn.disabled = computerState.busy || !agent || computerState.configured === false;
+    }
+    if (screenText) {
+      var msg = computerStatusLabel();
+      if (comp && comp.last_error) msg = comp.last_error;
+      screenText.textContent = msg;
+    }
+    if (awakeEl) {
+      var mins = 0;
+      if (comp && comp.started_at) {
+        var start = new Date(comp.started_at).getTime();
+        if (!isNaN(start)) mins = Math.max(0, Math.floor((Date.now() - start) / 60000));
+      }
+      awakeEl.textContent = String(mins);
+    }
+    if (pageEl) {
+      var old = pageEl.querySelector('.computer-live-frame');
+      if (running && comp.live_url) {
+        screenText.hidden = true;
+        if (!old || old.getAttribute('src') !== comp.live_url) {
+          if (old) old.remove();
+          var frame = document.createElement('iframe');
+          frame.className = 'computer-live-frame';
+          frame.src = comp.live_url;
+          frame.title = agent.name + ' computer';
+          frame.setAttribute('allow', 'fullscreen');
+          pageEl.appendChild(frame);
+        }
+        if (addrUrlEl) addrUrlEl.textContent = 'live.browser-use.com — ' + agent.name + '’s cloud screen';
+        if (titleEl) titleEl.textContent = agent.name + ' — Chromium (cloud computer)';
+      } else {
+        if (old) old.remove();
+        screenText.hidden = false;
+        if (addrUrlEl) addrUrlEl.textContent = 'about:blank';
+        if (titleEl) titleEl.textContent = 'about:blank — Chromium';
+      }
+    }
+    if (dotEl && statusTextEl) {
+      var st = computerState.busy ? 'busy' : (comp ? comp.status : '');
+      dotEl.className = 'computer-status-dot' + (running ? ' running' : (st === 'error' ? ' error' : ''));
+      if (!agent) statusTextEl.textContent = 'No agent selected';
+      else if (computerState.busy) statusTextEl.textContent = 'Working…';
+      else if (computerState.configured === false) statusTextEl.textContent = 'Not configured on the server';
+      else if (!comp) statusTextEl.textContent = 'No computer started yet';
+      else if (running) statusTextEl.textContent = agent.name + ' is driving its computer';
+      else if (comp.status === 'stopped') statusTextEl.textContent = 'Stopped';
+      else if (comp.status === 'expired') statusTextEl.textContent = 'Timed out (30-min limit)';
+      else if (comp.status === 'error') statusTextEl.textContent = 'Error';
+      else statusTextEl.textContent = comp.status;
+      if (metaEl) {
+        var meta = '';
+        if (comp && comp.started_at && running) {
+          var left = comp.timeout_at ? Math.max(0, Math.floor((new Date(comp.timeout_at).getTime() - Date.now()) / 60000)) : null;
+          meta = left === null ? '' : ('auto-stops in ~' + left + ' min');
+        } else if (comp && comp.session_id) {
+          meta = 'session ' + String(comp.session_id).slice(0, 8);
+        }
+        metaEl.textContent = meta;
+      }
+    }
+    if (loginProfileEl) {
+      loginProfileEl.textContent = comp && (comp.status === 'active' || comp.status === 'starting')
+        ? 'Running — isolated per agent'
+        : 'Not running';
+      loginProfileEl.classList.toggle('connected', !!(comp && (comp.status === 'active' || comp.status === 'starting')));
+    }
+    renderComputerActivity();
+    maybeLoadComputerActivity();
+    renderComputerAutoStart();
+    if (agent && computerState.autoStart === null && !computerState.autoStartLoading) {
+      computerState.autoStartLoading = true;
+      loadComputerAutoStart().then(function () { computerState.autoStartLoading = false; });
+    }
+  }
+
+  function renderComputerActivity() {
+    var box = $('computerActivity');
+    if (!box) return;
+    box.innerHTML = '';
+    var agent = computerState.agent;
+    var comp = computerState.computer;
+    if (!agent) {
+      box.appendChild(compEl('div', 'computer-event', 'No agent activity yet. Create an agent and allow computer use to see its activity here.'));
+      return;
+    }
+    var acts = computerState.activity || [];
+    if (acts.length) {
+      acts.forEach(function (a) {
+        var row = compEl('div', 'computer-event');
+        var time = a.created_at ? new Date(a.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+        if (time) row.appendChild(compEl('span', 'computer-event-time', time));
+        row.appendChild(compEl('span', '', computerActionLabel(a.action)));
+        box.appendChild(row);
+      });
+      return;
+    }
+    if (!comp) {
+      box.appendChild(compEl('div', 'computer-event', agent.name + ' has no computer yet. Click Allow to start one.'));
+      return;
+    }
+    var rows = [
+      ['Computer', comp.session_id],
+      ['Status', comp.status],
+      ['Started', comp.started_at ? new Date(comp.started_at).toLocaleString() : '—'],
+      ['Ends', comp.timeout_at ? new Date(comp.timeout_at).toLocaleString() : '—'],
+    ];
+    if (comp.stopped_at) rows.push(['Stopped', new Date(comp.stopped_at).toLocaleString()]);
+    if (comp.last_error) rows.push(['Note', comp.last_error]);
+    rows.forEach(function (r) {
+      box.appendChild(compEl('div', 'computer-event', r[0] + ': ' + r[1]));
+    });
+  }
+
+  function computerActionLabel(action) {
+    var map = {
+      'agent_computer.started': 'Computer started',
+      'agent_computer.autostarted': 'Computer started automatically',
+      'agent_computer.autostart_enabled': 'Agents can start their own computers',
+      'agent_computer.autostart_disabled': 'Agents must ask before using computers',
+      'agent_computer.stopped': 'Computer stopped',
+      'agent_computer.navigate': 'Opened a page on its computer',
+      'agent_computer.click': 'Clicked on its computer',
+      'agent_computer.type': 'Typed into a page on its computer',
+      'agent_computer.screenshot': 'Took a screenshot',
+    };
+    return map[action] || String(action || 'Activity');
+  }
+
+  function maybeLoadComputerActivity() {
+    var now = Date.now();
+    if (computerState.activityAt && now - computerState.activityAt < 8000) return;
+    loadComputerActivity();
+  }
+
+  function loadComputerActivity() {
+    if (!state.workspace || !API.listActivity) return Promise.resolve(null);
+    computerState.activityAt = Date.now();
+    return API.listActivity(state.workspace.id, 30).then(function (items) {
+      var acts = (items || []).filter(function (a) {
+        if (!a || String(a.action || '').indexOf('agent_computer') !== 0) return false;
+        var shown = computerState.agent;
+        if (!shown) return true;
+        // start/stop events carry the agent id; drive events carry it too.
+        // Fall back to showing all when target_id is empty (older rows).
+        return !a.target_id || String(a.target_id) === String(shown.id);
+      });
+      computerState.activity = acts;
+      renderComputerActivity();
+      return acts;
+    }).catch(function () { return null; });
+  }
+
+  function loadComputerStatus() {
+    if (!API.computersStatus) return Promise.resolve(null);
+    return API.computersStatus().then(function (s) {
+      computerState.configured = !!(s && s.configured);
+      return s;
+    }).catch(function () { computerState.configured = false; return null; });
+  }
+
+  function loadAgentComputer() {
+    var agent = computerState.agent;
+    if (!agent || !state.workspace || !API.getAgentComputer) {
+      computerState.computer = null;
+      refreshComputerPanel();
+      return Promise.resolve(null);
+    }
+    return API.getAgentComputer(state.workspace.id, agent.id).then(function (r) {
+      computerState.computer = (r && r.computer) || null;
+      if (r && typeof r.configured === 'boolean') computerState.configured = r.configured;
+      refreshComputerPanel();
+      return r;
+    }).catch(function () {
+      computerState.computer = null;
+      refreshComputerPanel();
+      return null;
+    });
+  }
+
+  function startComputer() {
+    var agent = computerState.agent;
+    if (!agent || !state.workspace || computerState.busy) return;
+    computerState.busy = true;
+    refreshComputerPanel();
+    API.startAgentComputer(state.workspace.id, agent.id).then(function (comp) {
+      computerState.computer = comp;
+      computerState.busy = false;
+      refreshComputerPanel();
+      toast(agent.name + ' computer started');
+    }).catch(function (err) {
+      computerState.busy = false;
+      refreshComputerPanel();
+      toast('Could not start computer: ' + (err && err.message ? err.message : 'error'));
+    });
+  }
+
+  function stopComputer() {
+    var agent = computerState.agent;
+    if (!agent || !state.workspace || computerState.busy) return;
+    computerState.busy = true;
+    refreshComputerPanel();
+    API.stopAgentComputer(state.workspace.id, agent.id).then(function (comp) {
+      computerState.computer = comp;
+      computerState.busy = false;
+      refreshComputerPanel();
+      toast(agent.name + ' computer stopped');
+    }).catch(function (err) {
+      computerState.busy = false;
+      refreshComputerPanel();
+      toast('Could not stop computer: ' + (err && err.message ? err.message : 'error'));
+    });
+  }
+
+  function renderComputerAutoStart() {
+    var btn = $('computerAutoStartBtn');
+    if (!btn) return;
+    var on = computerState.autoStart !== false;
+    btn.textContent = computerState.autoStartBusy ? '…' : (on ? 'On' : 'Off');
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.disabled = computerState.autoStartBusy || !state.workspace || computerState.configured === false;
+  }
+
+  function loadComputerAutoStart() {
+    if (!state.workspace || !API.getComputerAutoStart) return Promise.resolve(null);
+    return API.getComputerAutoStart(state.workspace.id).then(function (r) {
+      if (r && typeof r.auto_start_computers === 'boolean') computerState.autoStart = r.auto_start_computers;
+      if (r && typeof r.configured === 'boolean') computerState.configured = r.configured;
+      renderComputerAutoStart();
+      return r;
+    }).catch(function () { return null; });
+  }
+
+  function toggleComputerAutoStart() {
+    if (!state.workspace || !API.setComputerAutoStart || computerState.autoStartBusy) return;
+    var next = !(computerState.autoStart !== false);
+    computerState.autoStartBusy = true;
+    renderComputerAutoStart();
+    API.setComputerAutoStart(state.workspace.id, next).then(function (r) {
+      computerState.autoStartBusy = false;
+      if (r && typeof r.auto_start_computers === 'boolean') computerState.autoStart = r.auto_start_computers;
+      else computerState.autoStart = next;
+      renderComputerAutoStart();
+      toast(next ? 'Agents can now start their own computers' : 'Agents must ask before using their computers');
+    }).catch(function (err) {
+      computerState.autoStartBusy = false;
+      renderComputerAutoStart();
+      toast('Could not change auto-start: ' + (err && err.message ? err.message : 'error'));
+    });
+  }
+
+  function wireComputerLive() {
+    var agentSel = $('computerAgentSelect');
+    if (agentSel && !agentSel.dataset.wired) {
+      agentSel.dataset.wired = '1';
+      agentSel.addEventListener('change', function () {
+        computerState.agentId = agentSel.value || null;
+        computerState.activityAt = 0;
+        renderComputerAgentLive();
+        loadAgentComputer();
+      });
+    }
+    // Re-sync the dropdown + computer when the panel is opened (app.js owns
+    // the open button; observe the hidden flag and refresh on show).
+    var panelEl = $('computerPanel');
+    if (panelEl && !panelEl.dataset.liveObserved) {
+      panelEl.dataset.liveObserved = '1';
+      new MutationObserver(function () {
+        if (!panelEl.hidden) {
+          renderComputerAgentLive();
+          loadAgentComputer();
+        }
+      }).observe(panelEl, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    var allowBtn = $('computerAllowBtn');
+    if (allowBtn) {
+      // Capture phase: run the real start/stop and keep app.js's local
+      // toggle (which only flips a CSS label) from firing.
+      allowBtn.addEventListener('click', function (ev) {
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+        var c = computerState.computer;
+        if (c && (c.status === 'active' || c.status === 'starting')) stopComputer();
+        else startComputer();
+      }, true);
+    }
+    var autoStartBtn = $('computerAutoStartBtn');
+    if (autoStartBtn && !autoStartBtn.dataset.wired) {
+      autoStartBtn.dataset.wired = '1';
+      autoStartBtn.addEventListener('click', function (ev) {
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+        toggleComputerAutoStart();
+      }, true);
+    }
+    var refreshBtn = $('computerRefreshBtn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        loadComputerStatus().then(loadAgentComputer);
+        loadComputerAutoStart();
+      }, true);
+    }
+    var panel = $('computerPanel');
+    if (panel) {
+      panel.addEventListener('click', function (ev) {
+        var t = ev.target;
+        if (t && t.classList && t.classList.contains('computer-mode-btn') && t.getAttribute('data-mode') === 'Screen') {
+          loadAgentComputer();
+        }
+      });
+    }
+  }
+
+  // ---------------- files (Company Brain documents) ----------------
+
+  function loadFiles() {
+    if (!state.workspace) return Promise.resolve([]);
+    return API.listDocuments(state.workspace.id, { limit: 100 }).then(function (docs) {
+      state.documents = docs || [];
+      renderFilesLive();
+      return state.documents;
+    }).catch(function () { return []; });
+  }
+
+  function renderFilesLive() {
+    var grid = $('filesGrid');
+    if (!grid) return;
+    // Real Company Brain documents only — the page's seed array is empty and
+    // this renderer replaces its cards on every load.
+    grid.innerHTML = '';
+    var docs = state.documents || [];
+    docs.forEach(function (d) {
+      var kind = fileKindOf(d.original_filename || d.title);
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'file-card';
+      card.setAttribute('aria-label', 'Open file ' + (d.title || d.original_filename));
+      var info = document.createElement('div');
+      info.className = 'file-info';
+      var meta = document.createElement('div');
+      meta.className = 'file-meta';
+      meta.textContent = displayName(d.uploaded_by_id) + ' · ' + fmtWhen(new Date(d.created_at).getTime()) + ' · ' + d.status + (d.error ? ' · Partial' : '');
+      var nm = document.createElement('div');
+      nm.className = 'file-name';
+      nm.textContent = d.title || d.original_filename;
+      var sub = document.createElement('div');
+      sub.className = 'file-sub';
+      sub.textContent = (d.original_filename || '').split('.').pop().toUpperCase() + ' · ' + fmtSize(d.size_bytes) + ' · ' + (d.extracted_chars || 0) + ' chars extracted';
+      info.appendChild(meta); info.appendChild(nm); info.appendChild(sub);
+      var thumb = document.createElement('div');
+      thumb.className = 'file-thumb';
+      thumb.innerHTML = fileThumbIcon(kind);
+      card.appendChild(thumb);
+      card.appendChild(info);
+      card.addEventListener('click', function () {
+        toast('"' + (d.title || d.original_filename) + '" — ' + d.status + (d.error ? ' (' + d.error + ')' : ''));
+      });
+      grid.appendChild(card);
+    });
+    var empty = $('filesEmpty');
+    if (empty) empty.hidden = docs.length > 0;
+    var count = $('filesCount');
+    if (count) count.textContent = String(docs.length);
+  }
+
+  // ---------------- brain ----------------
+
+  function loadBrain() {
+    if (!state.workspace) return Promise.resolve(null);
+    return API.brainGraph(state.workspace.id, 200).then(function (graph) {
+      state.brain = graph;
+      renderBrainLive(graph);
+      return graph;
+    }).catch(function () { return null; });
+  }
+
+  function renderBrainLive(graph) {
+    var container = $('brainGraph');
+    if (!container || !graph) return;
+    container.innerHTML = '';
+    var nodes = graph.nodes || [];
+    var edges = graph.edges || [];
+    var counts = graph.counts || {};
+
+    // Layout: force-ish ring layout by index (deterministic, honest positions
+    // only for display; all nodes/edges are real API data).
+    var W = 920, H = 560;
+    var positions = {};
+    nodes.forEach(function (n, i) {
+      var angle = (i / Math.max(nodes.length, 1)) * Math.PI * 2;
+      var radius = nodes.length <= 1 ? 0 : 150 + (i % 3) * 55;
+      positions[n.id] = {
+        x: W / 2 + Math.cos(angle) * radius,
+        y: H / 2 + Math.sin(angle) * radius * 0.72,
+      };
+    });
+
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
+    edges.forEach(function (e) {
+      var a = positions[e.source], b = positions[e.target];
+      if (!a || !b) return;
+      var line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.setAttribute('x1', a.x); line.setAttribute('y1', a.y);
+      line.setAttribute('x2', b.x); line.setAttribute('y2', b.y);
+      line.setAttribute('stroke', 'rgba(120,130,150,.45)');
+      line.setAttribute('stroke-width', '1');
+      svg.appendChild(line);
+    });
+    container.appendChild(svg);
+
+    if (!nodes.length) {
+      var empty = document.createElement('div');
+      empty.className = 'brain-empty-msg';
+      empty.textContent = 'No knowledge extracted yet. Upload a document in Files — entities and relationships extracted from its real text will appear here.';
+      empty.style.cssText = 'position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;opacity:.7;max-width:480px;margin:auto';
+      container.appendChild(empty);
+    }
+
+    nodes.forEach(function (n) {
+      var pos = positions[n.id];
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      var kindClass = /person|user/i.test(n.kind || '') ? 'node-red' : 'node-grey';
+      btn.className = 'brain-node ' + kindClass;
+      btn.dataset.kind = n.kind || '';
+      btn.dataset.name = n.name || '';
+      btn.dataset.mentions = String(n.mention_count || 0);
+      btn.setAttribute('aria-label', (n.name || 'node') + ' node');
+      btn.style.left = ((pos.x / W) * 100) + '%';
+      btn.style.top = ((pos.y / H) * 100) + '%';
+      var size = 18 + Math.min((n.mention_count || 0) * 3, 30);
+      btn.style.width = size + 'px';
+      btn.style.height = size + 'px';
+      btn.title = (n.name || '') + ' (' + (n.kind || '') + ')';
+      btn.addEventListener('click', function () {
+        var title = $('brainRightTitle');
+        var refs = $('brainRefCount');
+        if (title) title.textContent = n.name || 'Node';
+        if (refs) refs.textContent = String(n.mention_count || 0);
+        container.querySelectorAll('.brain-node').forEach(function (x) { x.classList.remove('selected'); });
+        btn.classList.add('selected');
+        toast((n.name || 'Node') + ' — ' + (n.kind || 'entity') + ' · mentioned ' + (n.mention_count || 0) + 'x' + (n.description ? ' · ' + n.description : ''));
+      });
+      container.appendChild(btn);
+    });
+
+    var things = $('brainThingsCount');
+    if (things) things.textContent = String(nodes.length);
+    var treeCounts = document.querySelectorAll('.tree-count');
+    if (treeCounts[0]) treeCounts[0].textContent = String(counts.entities_total !== undefined ? counts.entities_total : nodes.length);
+    var refsEl = $('brainRefCount');
+    if (refsEl && !nodes.length) refsEl.textContent = '0';
+  }
+
+  // ---------------- agents modals (live data into existing renderers) ----------------
+
+  function renderYourAgentsLive() {
+    var list = $('yourAgentsList');
+    if (!list) return;
+    list.innerHTML = '';
+    state.agents.forEach(function (agent) {
+      var row = document.createElement('div');
+      row.className = 'your-agent-row';
+      var av = document.createElement('span');
+      av.className = 'your-agent-av';
+      av.textContent = initials(agent.name);
+      av.style.cssText = 'display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:' +
+        (agent.profile_color || '#7c5cff') + '33;border:2px solid ' + (agent.profile_color || '#7c5cff') + ';font-weight:700;flex:none';
+      var text = document.createElement('div');
+      text.className = 'your-agent-text';
+      var nm = document.createElement('div');
+      nm.className = 'your-agent-name';
+      nm.textContent = agent.name;
+      var sub = document.createElement('div');
+      sub.className = 'your-agent-sub';
+      sub.textContent = agent.description || ('@' + agent.slug);
+      text.appendChild(nm); text.appendChild(sub);
+      row.appendChild(av); row.appendChild(text);
+
+      var modeBtn = document.createElement('button');
+      modeBtn.type = 'button';
+      modeBtn.className = 'your-agent-mode' + (!agent.is_active ? ' manual' : '');
+      modeBtn.textContent = agent.is_active ? 'Auto' : 'Manual';
+      modeBtn.addEventListener('click', function () {
+        API.updateAgent(state.workspace.id, agent.id, { is_active: !agent.is_active })
+          .then(function (updated) {
+            agent.is_active = updated.is_active;
+            renderYourAgentsLive();
+            renderPinnedAgents();
+            toast('Agent "' + agent.name + '" is now ' + (agent.is_active ? 'active' : 'paused'));
+          }).catch(function (e) { toast(e.message); });
+      });
+      row.appendChild(modeBtn);
+
+      var invokeBtn = document.createElement('button');
+      invokeBtn.type = 'button';
+      invokeBtn.className = 'your-agent-edit';
+      invokeBtn.textContent = 'Invoke';
+      invokeBtn.addEventListener('click', function () {
+        var prompt = 'Hello from ' + (currentChannelName() || 'the workspace') + ' — please introduce yourself and what you can help with.';
+        API.invokeAgent(state.workspace.id, agent.id, {
+          prompt: prompt,
+          conversation_id: state.activeChannelId || null,
+          post_reply: true,
+        }).then(function () {
+          toast(agent.name + ' invoked — watch the channel for its reply');
+          setTimeout(function () { if (state.activeChannelId) loadMessages(state.activeChannelId); }, 1200);
+        }).catch(function (e) { toast(e.message); });
+      });
+      row.appendChild(invokeBtn);
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'your-agent-unpin';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', function () {
+        if (!confirm('Delete agent "' + agent.name + '"?')) return;
+        API.deleteAgent(state.workspace.id, agent.id).then(function () {
+          toast('Agent "' + agent.name + '" deleted');
+          loadAgents();
+        }).catch(function (e) { toast(e.message); });
+      });
+      row.appendChild(delBtn);
+      list.appendChild(row);
+    });
+    var empty = $('yourAgentsEmpty');
+    if (empty) empty.hidden = state.agents.length !== 0;
+    var count = $('membersAgentsCount');
+    if (count) count.textContent = String(state.agents.length);
+  }
+
+  function renderMembersAgentsLive() {
+    var list = $('membersAgentsList');
+    if (!list) return;
+    // The original renderer owns this list with mock data; we re-render the
+    // same row shape from live agents and keep the page's blob helpers if any.
+    list.innerHTML = '';
+    var linkedIds = {};
+    // inChannel is best-effort: fetched per open in refreshMembersModal.
+    state.agents.forEach(function (agent) {
+      var row = document.createElement('div');
+      row.className = 'member-row';
+      var av = document.createElement('span');
+      av.className = 'member-av';
+      av.textContent = initials(agent.name);
+      av.style.cssText = 'background:' + (agent.profile_color || '#7c5cff') + '33';
+      var text = document.createElement('div');
+      text.className = 'member-text';
+      var nm = document.createElement('div');
+      nm.className = 'member-name';
+      nm.textContent = agent.name;
+      var sub = document.createElement('div');
+      sub.className = 'member-sub';
+      sub.textContent = agent.description || ('@' + agent.slug);
+      text.appendChild(nm); text.appendChild(sub);
+      row.appendChild(av); row.appendChild(text);
+      var addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'member-add-btn';
+      addBtn.textContent = 'Add';
+      addBtn.addEventListener('click', function () {
+        if (!state.activeChannelId) { toast('Open a channel first'); return; }
+        API.linkAgent(state.workspace.id, state.activeChannelId, { agent_id: agent.id, respond_mode: 'mention' })
+          .then(function () { toast(agent.name + ' added to this channel (@' + agent.slug + ' to invoke)'); })
+          .catch(function (e) { toast(e.message); });
+      });
+      row.appendChild(addBtn);
+      list.appendChild(row);
+    });
+    var empty = $('membersAgentsEmpty');
+    if (empty) empty.hidden = state.agents.length !== 0;
+  }
+
+  function refreshMembersModal() {
+    var list = $('membersPeopleList');
+    if (list && state.members) {
+      list.innerHTML = '';
+      state.members.forEach(function (m) {
+        var name = state.membersById[m.user_id] || 'Member';
+        var row = document.createElement('div');
+        row.className = 'member-row';
+        var av = document.createElement('span');
+        av.className = 'member-av';
+        av.textContent = initials(name);
+        var text = document.createElement('div');
+        text.className = 'member-text';
+        var nm = document.createElement('div');
+        nm.className = 'member-name';
+        nm.textContent = name + (state.me && m.user_id === state.me.user_id ? ' (you)' : '');
+        var sub = document.createElement('div');
+        sub.className = 'member-sub';
+        sub.textContent = m.role === 'manager' ? 'Manager' : 'Member';
+        text.appendChild(nm); text.appendChild(sub);
+        row.appendChild(av); row.appendChild(text);
+        list.appendChild(row);
+      });
+    }
+    renderMembersAgentsLive();
+  }
+
+  // ---------------- send message ----------------
+
+  function sendLiveMessage(text, scope) {
+    if (!state.online || !state.activeChannelId) return false;
+    var payload = { body: text };
+    if (scope) payload.everyone_scope = scope;
+    API.createMessage(state.workspace.id, state.activeChannelId, payload)
+      .then(function () { loadMessages(state.activeChannelId); })
+      .catch(function (e) { toast('Send failed: ' + e.message); });
+    return true;
+  }
+
+  // Wrap the real send: if the text contains @everyone and no scope was
+  // chosen yet, open "Who is @everyone for?" and hold the send. Once a
+  // scope is chosen we send right away with everyone_scope attached.
+  function trySendWithEveryone(input) {
+    var text = input.value.trim();
+    if (!text) return;
+    if (/@everyone\b/i.test(text) && !everyoneScope) {
+      chooseEveryoneScope(true);
+      return;
+    }
+    var scope = /@everyone\b/i.test(text) ? (everyoneScope || 'both') : null;
+    everyoneScope = null;
+    sendLiveMessage(text, scope);
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  }
+
+  // ---------------- override handlers (capture phase, before page handlers for send) ----------------
+
+  function wireSend() {
+    var input = $('msgInput');
+    if (!input) return;
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        var text = input.value.trim();
+        if (text && state.online) {
+          // Let our handler run and stop the page's local-only append.
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          trySendWithEveryone(input);
+        }
+      } else if (e.key === 'Escape' && $('everyoneBackdrop')) {
+        closeEveryoneModal();
+      }
+    }, true);
+    var sendBtn = $('sendBtn');
+    if (sendBtn) {
+      sendBtn.addEventListener('click', function (e) {
+        var text = input.value.trim();
+        if (text && state.online) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          trySendWithEveryone(input);
+        }
+      }, true);
+    }
+  }
+
+
+  // ---------------- composer tools: @mention picker, emoji, AA wrap, voice ----------------
+
+  var EMOJIS = ['😀', '😂', '😍', '👍', '👎', '🎉', '🔥', '❤️', '✨', '🙏', '👏', '💡', '✅', '🚀', '👀', '💯'];
+
+  function insertAtCursor(textarea, text) {
+    if (!textarea) return;
+    var start = textarea.selectionStart == null ? textarea.value.length : textarea.selectionStart;
+    var end = textarea.selectionEnd == null ? textarea.value.length : textarea.selectionEnd;
+    textarea.value = textarea.value.slice(0, start) + text + textarea.value.slice(end);
+    var pos = start + text.length;
+    textarea.focus();
+    try { textarea.setSelectionRange(pos, pos); } catch (e) {}
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function wrapSelection(textarea, before, after) {
+    if (!textarea) return;
+    var start = textarea.selectionStart == null ? 0 : textarea.selectionStart;
+    var end = textarea.selectionEnd == null ? textarea.value.length : textarea.selectionEnd;
+    var sel = textarea.value.slice(start, end) || 'text';
+    var next = before + sel + after;
+    textarea.value = textarea.value.slice(0, start) + next + textarea.value.slice(end);
+    textarea.focus();
+    try { textarea.setSelectionRange(start, start + next.length); } catch (e) {}
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function closeComposerPopovers() {
+    ['mentionPopover', 'emojiPopover', 'fmtPopover'].forEach(function (id) {
+      var pop = $(id);
+      if (pop) pop.hidden = true;
+    });
+  }
+
+  function buildComposerPopovers() {
+    var composer = $('composer');
+    if (!composer || $('mentionPopover')) return;
+    composer.style.position = 'relative';
+    var popStyle = 'position:absolute;left:12px;bottom:calc(100% + 10px);z-index:60;background:#fff;border:1px solid #e4e7ec;' +
+      'border-radius:14px;box-shadow:0 14px 36px rgba(31,38,55,.18);padding:8px;max-width:min(92vw,320px)';
+
+    var mention = document.createElement('div');
+    mention.id = 'mentionPopover';
+    mention.hidden = true;
+    mention.setAttribute('role', 'listbox');
+    mention.setAttribute('aria-label', 'Mention an agent');
+    mention.style.cssText = popStyle;
+    composer.appendChild(mention);
+
+    var emoji = document.createElement('div');
+    emoji.id = 'emojiPopover';
+    emoji.hidden = true;
+    emoji.setAttribute('aria-label', 'Emoji picker');
+    emoji.style.cssText = popStyle + 'display:grid;grid-template-columns:repeat(8,34px);gap:2px';
+    EMOJIS.forEach(function (e) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tool-btn';
+      b.style.cssText = 'width:34px;height:34px;font-size:18px';
+      b.textContent = e;
+      b.setAttribute('aria-label', 'Insert ' + e);
+      b.addEventListener('click', function () {
+        insertAtCursor($('msgInput'), e);
+        closeComposerPopovers();
+      });
+      emoji.appendChild(b);
+    });
+    composer.appendChild(emoji);
+
+    var fmt = document.createElement('div');
+    fmt.id = 'fmtPopover';
+    fmt.hidden = true;
+    fmt.setAttribute('aria-label', 'Text formatting');
+    fmt.style.cssText = popStyle + 'display:flex;gap:4px';
+    [
+      ['B', '**', '**', 'Bold'],
+      ['I', '*', '*', 'Italic'],
+      ['`code`', '`', '`', 'Inline code'],
+      ['• list', '\n• ', '', 'Bullet line']
+    ].forEach(function (spec) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tool-btn';
+      b.textContent = spec[0];
+      b.setAttribute('aria-label', spec[3]);
+      b.addEventListener('click', function () {
+        var ta = $('msgInput');
+        if (!ta) return;
+        if (spec[3] === 'Bullet line') insertAtCursor(ta, spec[1]);
+        else wrapSelection(ta, spec[1], spec[2]);
+        closeComposerPopovers();
+      });
+      fmt.appendChild(b);
+    });
+    composer.appendChild(fmt);
+  }
+
+  function openMentionPopover() {
+    var pop = $('mentionPopover');
+    var ta = $('msgInput');
+    if (!pop) return;
+    pop.innerHTML = '';
+    if (!state.agents.length) {
+      var empty = document.createElement('div');
+      empty.style.cssText = 'padding:8px 10px;font-size:13px;color:#6b7382;max-width:260px';
+      empty.textContent = 'No agents yet. Create one with + Create → Agent, then mention it here.';
+      pop.appendChild(empty);
+    }
+    // @everyone: one tag for all linked agents (scope chosen right after).
+    var everyoneRow = document.createElement('button');
+    everyoneRow.type = 'button';
+    everyoneRow.style.cssText = 'display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:0;padding:7px 8px;border-radius:9px;cursor:pointer;font:inherit;color:inherit';
+    var evAv = document.createElement('span');
+    evAv.textContent = '@∀';
+    evAv.style.cssText = 'display:grid;place-items:center;width:30px;height:30px;border-radius:50%;flex:none;background:#eef0ff;border:2px solid #7c5cff;font-weight:700;font-size:13px;color:#5b4bd6';
+    var evText = document.createElement('span');
+    evText.style.cssText = 'min-width:0';
+    var evNm = document.createElement('span');
+    evNm.textContent = '@everyone';
+    evNm.style.cssText = 'font-weight:600;font-size:13.5px';
+    var evSub = document.createElement('div');
+    evSub.textContent = 'All ' + state.agents.length + ' agents answer';
+    evSub.style.cssText = 'font-size:12px;color:#6b7382;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:230px';
+    evText.appendChild(evNm); evText.appendChild(evSub);
+    everyoneRow.appendChild(evAv); everyoneRow.appendChild(evText);
+    everyoneRow.addEventListener('click', function () {
+      chooseEveryoneScope();
+    });
+    pop.appendChild(everyoneRow);
+    var divider = document.createElement('div');
+    divider.style.cssText = 'height:1px;background:#eef0f3;margin:5px 4px';
+    pop.appendChild(divider);
+    state.agents.forEach(function (a) {
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.style.cssText = 'display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:0;padding:7px 8px;border-radius:9px;cursor:pointer;font:inherit;color:inherit';
+      var av = document.createElement('span');
+      av.textContent = initials(a.name);
+      av.style.cssText = 'display:grid;place-items:center;width:30px;height:30px;border-radius:50%;flex:none;' +
+        'background:' + (a.profile_color || '#7c5cff') + '33;border:2px solid ' + (a.profile_color || '#7c5cff') + ';font-weight:700;font-size:12px';
+      var text = document.createElement('span');
+      text.style.cssText = 'min-width:0';
+      var nm = document.createElement('span');
+      nm.textContent = '@' + a.slug;
+      nm.style.cssText = 'font-weight:600;font-size:13.5px';
+      var sub = document.createElement('div');
+      sub.textContent = a.description || a.name;
+      sub.style.cssText = 'font-size:12px;color:#6b7382;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:230px';
+      text.appendChild(nm); text.appendChild(sub);
+      row.appendChild(av); row.appendChild(text);
+      row.addEventListener('click', function () {
+        insertAtCursor($('msgInput'), '@' + a.slug + ' ');
+        closeComposerPopovers();
+      });
+      pop.appendChild(row);
+    });
+    pop.hidden = false;
+  }
+
+  // ---- @everyone scope chooser ----
+  // Typing @everyone in the composer (or picking it from the mention popover)
+  // opens "Who is @everyone for?" before anything is sent. The choice is
+  // stored on the composer; on send it becomes a payload flag the backend
+  // expands (people = notify members, agents = run every linked agent).
+  var everyoneScope = null; // null | 'people' | 'agents' | 'both'
+  var everyonePendingSend = false; // modal opened by a Send attempt -> send right after picking
+
+  function everyoneCounts() {
+    var members = (state.members || []).filter(function (m) { return !state.me || String(m.user_id) !== String(state.me.user_id); });
+    return { people: members.length, agents: (state.agents || []).length };
+  }
+
+  function closeEveryoneModal() {
+    var bd = $('everyoneBackdrop');
+    if (bd) bd.remove();
+    everyonePendingSend = false;
+  }
+
+  function chooseEveryoneScope(fromSend) {
+    everyonePendingSend = !!fromSend;
+    closeComposerPopovers();
+    var counts = everyoneCounts();
+    var bd = document.createElement('div');
+    bd.id = 'everyoneBackdrop';
+    bd.className = 'modal-backdrop';
+    bd.style.cssText = 'position:fixed;inset:0;background:rgba(24,28,38,.42);backdrop-filter:blur(3px);z-index:120;display:flex;align-items:center;justify-content:center;padding:20px';
+    var card = document.createElement('div');
+    card.className = 'modal-card';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', 'Who is everyone for?');
+    card.style.cssText = 'background:#fff;border-radius:22px;box-shadow:0 24px 60px rgba(20,24,38,.28);padding:26px 28px;width:min(680px,94vw)';
+    var head = document.createElement('div');
+    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:6px';
+    var title = document.createElement('h2');
+    title.style.cssText = 'margin:0;font-size:21px;font-weight:700;color:#15181d';
+    title.textContent = 'Who is @everyone for?';
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'head-icon';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+    closeBtn.addEventListener('click', closeEveryoneModal);
+    head.appendChild(title); head.appendChild(closeBtn);
+    card.appendChild(head);
+    var grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:14px';
+    var peopleIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="9" cy="8" r="3.4"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.7c2.3.2 3.9 1.6 4.4 4.3"/></svg>';
+    var agentIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="4.5" y="8" width="15" height="11" rx="3"/><path d="M12 8V4.5M8.5 13.5h.01M15.5 13.5h.01"/></svg>';
+    [
+      ['people', peopleIcon, 'People', counts.people === 1 ? '1 person is notified; agents stay quiet.' : ('Nobody else is notified; agents stay quiet.')],
+      ['agents', agentIcon, 'Agents', 'All ' + counts.agents + (counts.agents === 1 ? ' agent answers' : ' agents answer') + '; nobody is notified.'],
+      ['both', peopleIcon + agentIcon, 'Both', 'Nobody else is notified and all ' + counts.agents + (counts.agents === 1 ? ' agent answers.' : ' agents answer.')]
+    ].forEach(function (spec) {
+      var opt = document.createElement('button');
+      opt.type = 'button';
+      opt.style.cssText = 'text-align:left;background:#fff;border:1px solid #e4e7ec;border-radius:16px;padding:16px 18px;cursor:pointer;font:inherit;display:flex;flex-direction:column;gap:6px;min-height:104px';
+      opt.addEventListener('mouseenter', function () { opt.style.borderColor = '#c9cdd6'; });
+      opt.addEventListener('mouseleave', function () { opt.style.borderColor = '#e4e7ec'; });
+      var top = document.createElement('span');
+      top.style.cssText = 'display:flex;align-items:center;justify-content:space-between;width:100%;color:#15181d';
+      var label = document.createElement('span');
+      label.style.cssText = 'display:inline-flex;align-items:center;gap:7px;font-weight:700;font-size:15.5px';
+      label.innerHTML = spec[1];
+      var labText = document.createElement('span');
+      labText.textContent = spec[2];
+      label.appendChild(labText);
+      var radio = document.createElement('span');
+      radio.style.cssText = 'width:20px;height:20px;border-radius:50%;border:1.5px solid #c9cdd6;flex:none;background:#fff';
+      top.appendChild(label); top.appendChild(radio);
+      var desc = document.createElement('span');
+      desc.style.cssText = 'font-size:13.5px;line-height:1.45;color:#5b6a84';
+      desc.textContent = spec[3];
+      opt.appendChild(top); opt.appendChild(desc);
+      opt.addEventListener('click', function () {
+        var shouldSend = everyonePendingSend;
+        everyoneScope = spec[0];
+        closeEveryoneModal();
+        var ta = $('msgInput');
+        if (ta) {
+          if (!/@everyone\b/i.test(ta.value)) insertAtCursor(ta, '@everyone ');
+          ta.focus();
+        }
+        toast(spec[2] === 'Both' ? '@everyone will notify people and wake all agents'
+          : spec[2] === 'Agents' ? '@everyone will wake all ' + counts.agents + ' agents'
+          : '@everyone will notify people only');
+        if (shouldSend && ta) trySendWithEveryone(ta);
+      });
+      grid.appendChild(opt);
+    });
+    card.appendChild(grid);
+    bd.appendChild(card);
+    bd.addEventListener('click', function (e) { if (e.target === bd) closeEveryoneModal(); });
+    document.body.appendChild(bd);
+    closeBtn.focus();
+  }
+
+  function toggleComposerPopover(id) {
+    var pop = $(id);
+    if (!pop) return;
+    var wasHidden = pop.hidden;
+    closeComposerPopovers();
+    if (wasHidden) {
+      if (id === 'mentionPopover') openMentionPopover();
+      else pop.hidden = false;
+      var ta = $('msgInput');
+      if (ta) ta.focus();
+    }
+  }
+
+  // Mic button: start/stop speech-to-text directly, transcript goes into the
+  // message box. No separate recording bar.
+  function toggleVoiceDictation(btn) {
+    if (window.__voiceRecorder) {
+      try { window.__voiceRecorder.stop(); } catch (e) {}
+      return; // onend clears state and restores the button
+    }
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      toast('Voice input needs Chrome (speech recognition is not available in this browser)');
+      return;
+    }
+    if (!window.isSecureContext) {
+      toast('Voice input needs a secure page (https or localhost)');
+      return;
+    }
+    var rec = new SR();
+    rec.lang = 'en-US';
+    rec.interimResults = true;
+    rec.continuous = true;
+    rec.maxAlternatives = 1;
+    var finalText = '';
+    var insertedLen = 0;
+    function restoreBtn() {
+      if (window.__voiceRecorder === rec) window.__voiceRecorder = null;
+      if (btn) {
+        btn.classList.remove('voice-listening');
+        btn.removeAttribute('aria-pressed');
+        btn.style.color = '';
+        btn.title = 'Voice message';
+      }
+    }
+    rec.onresult = function (ev) {
+      var interim = '';
+      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+        if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript;
+        else interim += ev.results[i][0].transcript;
+      }
+      var ta = $('msgInput');
+      if (ta) {
+        // replace whatever interim text was previously inserted
+        var cur = ta.value;
+        var base = insertedLen ? cur.slice(0, cur.length - insertedLen) : cur;
+        var text = finalText + interim;
+        ta.value = base + text;
+        insertedLen = text.length;
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    };
+    rec.onend = function () {
+      restoreBtn();
+      if (finalText.trim()) toast('Transcript in the message box — press Enter to send');
+    };
+    rec.onerror = function (ev) {
+      restoreBtn();
+      var msg = {
+        'not-allowed': 'Microphone permission was denied — allow mic access for this site, then tap the mic again',
+        'service-not-allowed': 'Voice service blocked — check browser/site permissions, then try again',
+        'audio-capture': 'No microphone found or it is in use by another app',
+        'network': 'Voice recognition needs internet access — check your connection',
+        'no-speech': 'No speech heard — tap the mic and speak',
+        'aborted': 'Voice input stopped'
+      }[ev.error] || ('Voice input failed (' + (ev.error || 'error') + ')');
+      toast(msg);
+    };
+    window.__voiceRecorder = rec;
+    if (btn) {
+      btn.classList.add('voice-listening');
+      btn.setAttribute('aria-pressed', 'true');
+      btn.style.color = '#b23a2e';
+      btn.title = 'Listening… tap again to stop';
+    }
+    try {
+      rec.start();
+    } catch (e) {
+      restoreBtn();
+      toast('Could not start voice input: ' + e.message);
+    }
+  }
+
+  function wireComposerTools() {
+    var input = $('msgInput');
+    if (!input) return;
+    buildComposerPopovers();
+
+    function bindTool(label, fn) {
+      var btn = document.querySelector('.tool-btn[aria-label="' + label + '"]');
+      if (!btn) return;
+      btn.dataset.liveHandled = '1';
+      btn.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        fn(btn);
+      }, true);
+    }
+
+    bindTool('Mention', function () { toggleComposerPopover('mentionPopover'); });
+    bindTool('Emoji', function () { toggleComposerPopover('emojiPopover'); });
+    bindTool('Formatting', function () { toggleComposerPopover('fmtPopover'); });
+    bindTool('Voice message', function (btn) { toggleVoiceDictation(btn); });
+
+    var attach = document.querySelector('.tool-btn[aria-label="Attach file"]');
+    if (attach) {
+      attach.dataset.liveHandled = '1';
+      attach.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        if (!state.online) { toast('Backend offline — cannot attach files'); return; }
+        var picker = document.createElement('input');
+        picker.type = 'file';
+        picker.multiple = true;
+        picker.hidden = true;
+        document.body.appendChild(picker);
+        picker.addEventListener('change', function () {
+          var files = Array.prototype.slice.call(picker.files || []);
+          files.forEach(function (file) {
+            API.uploadDocument(state.workspace.id, file, {})
+              .then(function (doc) {
+                toast('Attached "' + (doc.title || file.name) + '" to Company Brain');
+                loadFiles();
+              })
+              .catch(function (err) { toast('Upload failed: ' + err.message); });
+          });
+          picker.remove();
+        });
+        picker.click();
+      }, true);
+    }
+
+    input.addEventListener('input', function () {
+      var pos = input.selectionStart == null ? input.value.length : input.selectionStart;
+      var before = input.value.slice(0, pos);
+      if (!/@everyone\b/i.test(input.value)) everyoneScope = null;
+      if (/(^|\s)@$/.test(before) && state.online) {
+        closeComposerPopovers();
+        openMentionPopover();
+      }
+    });
+
+    document.addEventListener('click', function (e) {
+      var composer = $('composer');
+      if (composer && !composer.contains(e.target)) closeComposerPopovers();
+    });
+  }
+
+  // ---------------- global search (topbar + channel head + calendar) ----------------
+
+  function ensureSearchOverlay() {
+    var backdrop = $('searchBackdrop');
+    if (backdrop) return backdrop;
+    backdrop = document.createElement('div');
+    backdrop.id = 'searchBackdrop';
+    backdrop.className = 'modal-backdrop';
+    backdrop.hidden = true;
+    backdrop.innerHTML =
+      '<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="searchTitle" style="max-width:560px;width:min(92vw,560px)">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">' +
+          '<h2 id="searchTitle" style="font-size:19px">Search messages</h2>' +
+          '<button type="button" class="icon-btn" id="searchClose" aria-label="Close search">' +
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>' +
+          '</button>' +
+        '</div>' +
+        '<label style="display:block;font-size:13px;font-weight:600;margin-bottom:6px" for="globalSearchInput">Search in this workspace</label>' +
+        '<input type="search" id="globalSearchInput" placeholder="Type to search messages…" autocomplete="off" style="width:100%;height:42px;border:1px solid #dfe3ea;border-radius:11px;padding:0 14px;font:inherit;font-size:15px" />' +
+        '<p style="font-size:12.5px;color:#6b7382;margin:8px 2px 0">Matches message text in every channel and DM you belong to. Click a result to jump to it.</p>' +
+        '<div id="searchResults" style="margin-top:14px;display:flex;flex-direction:column;gap:8px;max-height:46vh;overflow:auto"></div>' +
+      '</div>';
+    document.body.appendChild(backdrop);
+
+    var input = $('globalSearchInput');
+    var timer = null;
+    input.addEventListener('input', function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () { runGlobalSearch(input.value.trim()); }, 250);
+    });
+    $('searchClose').addEventListener('click', closeGlobalSearch);
+    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) closeGlobalSearch(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !backdrop.hidden) closeGlobalSearch();
+    });
+    return backdrop;
+  }
+
+  function closeGlobalSearch() {
+    var b = $('searchBackdrop');
+    if (b) b.hidden = true;
+  }
+
+  function openGlobalSearch() {
+    if (!state.online) { toast('Backend offline — search needs a connection'); return; }
+    var backdrop = ensureSearchOverlay();
+    backdrop.hidden = false;
+    var input = $('globalSearchInput');
+    if (input) { input.focus(); input.select(); }
+  }
+
+  function highlightMessage(id) {
+    var row = document.querySelector('[data-message-id="' + id + '"]');
+    if (!row) return;
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.style.transition = 'background .3s';
+    row.style.background = 'rgba(124,92,255,.18)';
+    setTimeout(function () { row.style.background = ''; }, 1600);
+  }
+
+  function runGlobalSearch(q) {
+    var box = $('searchResults');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!q) return;
+    var needle = q.toLowerCase();
+    var convIds = [];
+    var seen = {};
+    (state.channels || []).concat(state.conversations || []).forEach(function (c) {
+      if (c && c.id && !seen[c.id]) { seen[c.id] = true; convIds.push({ id: c.id, name: c.name || 'Direct message' }); }
+    });
+    if (state.activeChannelId && !seen[state.activeChannelId]) {
+      convIds.unshift({ id: state.activeChannelId, name: currentChannelName() || 'Channel' });
+    }
+
+    function renderHit(convName, m) {
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.style.cssText = 'display:flex;gap:10px;width:100%;text-align:left;background:#f7f8fa;border:1px solid #eceef1;border-radius:11px;padding:10px 12px;cursor:pointer;font:inherit;color:inherit';
+      var av = document.createElement('span');
+      av.textContent = initials(displayName(m.author_id));
+      av.style.cssText = 'display:grid;place-items:center;width:32px;height:32px;border-radius:50%;flex:none;background:#eceef1;font-weight:700;font-size:12px';
+      var text = document.createElement('span');
+      text.style.cssText = 'min-width:0';
+      var head = document.createElement('span');
+      head.textContent = displayName(m.author_id) + ' · ' + fmtTime(m.created_at) + ' · #' + convName;
+      head.style.cssText = 'display:block;font-size:12px;color:#6b7382';
+      var body = document.createElement('span');
+      body.textContent = m.body || '';
+      body.style.cssText = 'display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      text.appendChild(head); text.appendChild(body);
+      row.appendChild(av); row.appendChild(text);
+      row.addEventListener('click', function () {
+        closeGlobalSearch();
+        if (state.activeChannelId !== m.conversation_id) {
+          var conv = (state.channels || []).filter(function (c) { return c.id === m.conversation_id; })[0];
+          if (conv) openChannel(conv.id);
+          else openConversation(m.conversation_id, convName);
+          setTimeout(function () { highlightMessage(m.id); }, 350);
+        } else {
+          highlightMessage(m.id);
+        }
+      });
+      box.appendChild(row);
+    }
+
+    var pending = convIds.length;
+    if (!pending) {
+      var none = el('div', '', 'No channels to search yet.');
+      none.style.cssText = 'font-size:13.5px;color:#6b7382;padding:6px 2px';
+      box.appendChild(none);
+      return;
+    }
+    var hits = 0;
+    convIds.forEach(function (conv) {
+      API.listMessages(state.workspace.id, conv.id, { limit: 100 }).then(function (msgs) {
+        (msgs || []).forEach(function (m) {
+          if ((m.body || '').toLowerCase().indexOf(needle) !== -1) { hits++; renderHit(conv.name, m); }
+        });
+      }).catch(function () {}).then(function () {
+        pending--;
+        if (pending === 0 && hits === 0) {
+          var miss = el('div', '', 'No messages match "' + q + '".');
+          miss.style.cssText = 'font-size:13.5px;color:#6b7382;padding:6px 2px';
+          box.appendChild(miss);
+        }
+      });
+    });
+  }
+
+  function wireGlobalSearch() {
+    window.__openGlobalSearch = openGlobalSearch;
+    document.querySelectorAll('button[aria-label="Search"], button[aria-label="Search in channel"], button[aria-label="Search calendar"]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        openGlobalSearch();
+      }, true);
+    });
+  }
+
+  function wireChannelCreate() {
+    var form = $('channelForm');
+    if (!form) return;
+    form.addEventListener('submit', function (e) {
+      var nameEl = $('channelName');
+      var name = nameEl ? nameEl.value.trim() : '';
+      if (!name || !state.online) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      var descEl = $('channelDesc');
+      var visBtn = document.querySelector('#visibilityGroup .seg-btn.active');
+      var visibility = visBtn ? String(visBtn.getAttribute('data-value') || 'Public').toLowerCase() : 'public';
+      if (visibility !== 'private' && visibility !== 'public') visibility = 'public';
+      API.createChannel(state.workspace.id, {
+        name: name,
+        description: descEl ? descEl.value.trim() : '',
+        visibility: visibility,
+      }).then(function (ch) {
+        toast('Channel "' + ch.name + '" created (' + visibility + ')');
+        form.reset();
+        ['typeGroup', 'visibilityGroup'].forEach(function (gid) {
+          var g = $(gid);
+          if (g) g.querySelectorAll('.seg-btn').forEach(function (b, i) { b.classList.toggle('active', i === 0); });
+        });
+        var backdrop = $('channelModalBackdrop');
+        if (backdrop) backdrop.hidden = true;
+        // Mention-tagging must work immediately: link every workspace
+        // agent to the new channel (mention mode). Best-effort — the
+        // backend router also honours explicit @mentions without a link.
+        var linkAll = (state.agents || []).map(function (a) {
+          return API.linkAgent(state.workspace.id, ch.id, { agent_id: a.id, respond_mode: 'mention' }).catch(function () { return null; });
+        });
+        Promise.all(linkAll).then(function () {
+          return loadChannels();
+        }).then(function () {
+          openChannel(ch.id);
+          if (state.agents && state.agents.length) {
+            toast('Channel "' + ch.name + '" created — @mention any agent to tag it');
+          }
+        });
+      }).catch(function (err) {
+        toast('Could not create channel: ' + err.message);
+      });
+    }, true);
+  }
+
+  function openAgentViewLive() {
+    // Live-owned open (Create menu Agent item, Your-agents "New agent",
+    // members modal "Create an agent"): show the page exactly like app.js,
+    // and record it in nav history. app.js's own openAgentView is also
+    // called afterwards (blank prepare; harmless) — this makes the page
+    // appear even if app.js failed to load for any reason.
+    ['channelView', 'brainView', 'calView'].forEach(function (id) {
+      var elx = $(id);
+      if (elx) elx.hidden = true;
+    });
+    var view = $('agentView');
+    if (view) view.hidden = false;
+    if (typeof navPush === 'function') navPush({ type: 'view', id: 'agentView' });
+    var nameEl = $('agentName');
+    if (nameEl) { try { nameEl.focus(); } catch (e) {} }
+  }
+
+  function wireAgentCreate() {
+    var form = $('agentForm');
+    var btn = $('agentCreateBtn') || (form ? form.querySelector('[type="submit"]') : null);
+    var handler = function (e) {
+      var nameEl = $('agentName');
+      var jobEl = $('agentJob');
+      var name = nameEl ? nameEl.value.trim() : '';
+      var job = jobEl ? jobEl.value.trim() : '';
+      if (!name) {
+        if (nameEl) { nameEl.classList.add('error'); nameEl.focus(); }
+        toast('Give your agent a name to continue');
+        return;
+      }
+      if (!job) {
+        if (jobEl) { jobEl.classList.add('error'); jobEl.focus(); }
+        toast('Choose a primary job to continue');
+        return;
+      }
+      if (!state.online) { toast('Backend offline — cannot create agent'); return; }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      var instructionsEl = $('agentInstructions');
+      var modeEl = document.querySelector('input[name="agentMode"]:checked');
+      var payload = {
+        name: name,
+        description: job,
+        system_prompt: (instructionsEl && instructionsEl.value.trim())
+          ? instructionsEl.value.trim()
+          : 'You are ' + name + ', a helpful workspace agent. Primary job: ' + job,
+        tools: [],
+        is_active: true,
+      };
+      if (modeEl && modeEl.value === 'Auto') payload.respond_mode = 'always';
+      API.createAgent(state.workspace.id, payload).then(function (agent) {
+        toast('Agent "' + agent.name + '" created');
+        loadAgents();
+        var view = $('agentView');
+        if (view) view.hidden = true;
+        var channelView = $('channelView');
+        if (channelView) channelView.hidden = false;
+        socksRefresh();
+      }).catch(function (err) { toast('Could not create agent: ' + err.message); });
+    };
+    if (btn) btn.addEventListener('click', handler, true);
+    if (form) form.addEventListener('submit', handler, true);
+  }
+
+  function socksRefresh() { /* placeholder for future live refresh hooks */ }
+
+  function wireTaskCreate() {
+    var form = $('taskForm');
+    if (!form) return;
+    form.addEventListener('submit', function (e) {
+      var nameEl = $('taskNameInput');
+      var title = nameEl ? nameEl.value.trim() : '';
+      if (!title || !state.online) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      var sel = $('taskAgentSelect');
+      var agentId = sel ? sel.value : '';
+      var payload = { title: title, project_id: null };
+      if (agentId) {
+        // Tasks assign to users; agent system users count, plain agent id does not.
+        var agent = state.agents.filter(function (a) { return a.id === agentId; })[0];
+        if (agent && agent.system_user_id) payload.assignee_id = agent.system_user_id;
+      }
+      API.createTask(state.workspace.id, payload).then(function () {
+        toast('Task added — "' + title + '"');
+        if (nameEl) nameEl.value = '';
+        form.hidden = true;
+        loadTasks();
+      }).catch(function (err) {
+        // Fall back to an agent invocation so "@agent + task" still works
+        // when no project/assignee path applies.
+        toast('Could not create task: ' + err.message);
+      });
+    }, true);
+  }
+
+  function wireFileUpload() {
+    var input = $('filesInput');
+    var btn = $('filesUploadBtn');
+    if (!input) return;
+    if (btn) btn.addEventListener('click', function () { if (state.online) input.click(); }, true);
+    input.addEventListener('change', function () {
+      if (!state.online) return;
+      var files = Array.prototype.slice.call(input.files || []);
+      files.forEach(function (file) {
+        API.uploadDocument(state.workspace.id, file, {}).then(function (doc) {
+          toast('Uploaded "' + (doc.title || file.name) + '" — processing...');
+          loadFiles();
+          setTimeout(loadFiles, 1500);
+        }).catch(function (err) { toast('Upload failed: ' + err.message); });
+      });
+      input.value = '';
+    });
+  }
+
+  function wireMembersOpen() {
+    var btn = $('membersBtn');
+    if (btn) btn.addEventListener('click', function () { setTimeout(refreshMembersModal, 0); setTimeout(refreshMembersModalLive, 10); }, true);
+    var agentsBtn = $('agentsBtn');
+    if (agentsBtn) agentsBtn.addEventListener('click', function () { renderYourAgentsLive(); }, true);
+    var brainBtn = $('brainBtn');
+    if (brainBtn) brainBtn.addEventListener('click', function () { loadBrain(); }, true);
+  }
+
+  // ---------------- bootstrap ----------------
+
+  function seedDemoIfEmpty(wsId) {
+    // Create a first channel + agent so a brand-new backend feels alive.
+    // Only when the workspace truly has none; errors are non-fatal.
+    return API.listChannels(wsId).then(function (channels) {
+      if (channels && channels.length) return channels[0];
+      return API.createChannel(wsId, { name: 'general', description: 'General workspace channel' })
+        .then(function (ch) { return ch; })
+        .catch(function () { return null; });
+    });
+  }
+
+  function bootstrap() {
+    // Auth guard: the backend is in JWT mode (email-code sign-in). Without a
+    // stored token there is nothing to load — go to the login page first.
+    var hasToken = false;
+    try { hasToken = !!localStorage.getItem('aa.authToken'); } catch (e) {}
+    if (!hasToken && !window.AGENTARENA_AUTH_TOKEN) {
+      location.replace('login-page/index.html');
+      return;
+    }
+    ensureBanner();
+    wireNav();
+    wireSend();
+    wireFilePreview();
+    wireComposerTools();
+    wireGlobalSearch();
+    wireChannelCreate();
+    wireAgentCreate();
+    wireTaskCreate();
+    wireFileUpload();
+    wireMembersOpen();
+    wireCreateMenuLive();
+    wireComputerLive();
+    wireWorkBoard();
+
+    setOfflineBanner('Connecting to backend at ' + API.base + ' …');
+    API.health().then(function () {
+      hideBanner();
+      // Login page redirects here with ?workspace=<id>; honor it over the saved id.
+      var params = new URLSearchParams(location.search);
+      var fromUrl = params.get('workspace');
+      if (fromUrl) API.setWorkspace(fromUrl);
+      var saved = API.getWorkspace();
+      var load = saved ? API.getWorkspace(saved).catch(function () { return null; }) : Promise.resolve(null);
+      return load.then(function (ws) {
+        if (ws && ws.id) return ws;
+        return API.listWorkspaces().then(function (list) {
+          if (list && list.length) return list[0];
+          return API.createWorkspace('happy');
+        });
+      });
+    }).then(function (ws) {
+      if (!ws) throw new Error('No workspace available');
+      state.online = true;
+      applyWorkspace(ws);
+      return loadMembers()
+        .then(function () { return loadAgents(); })
+        .then(function () { return loadComputerStatus(); })
+        .then(function () { return loadAgentComputer(); })
+        .then(function () { return seedDemoIfEmpty(ws.id); })
+        .then(function () { return loadChannels(); })
+        .then(function () { return loadConversations(); })
+        .then(function () {
+          if (state.channels.length) openChannel(state.channels[0].id);
+          loadTasks();
+          loadFiles();
+          toast('Connected — workspace "' + ws.name + '"');
+        });
+    }).catch(function (err) {
+      setOfflineBanner('Backend offline at ' + API.base + '. Start it with: cd backend && uvicorn app.main:app --port 8000 — showing demo content meanwhile. (' + err.message + ')');
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrap);
+  } else {
+    bootstrap();
+  }
+
+  // ---------------- topbar back / forward ----------------
+  // The page is a single-page app with full-screen views (channel, agent,
+  // brain, calendar) plus the board editor and computer panel overlays.
+  // History = channel visits + view opens, so Back/Forward behave like a
+  // real app instead of dead buttons.
+  var navHistory = [];   // entries: {type:'channel', id, name} | {type:'view', id}
+  var navIndex = -1;
+  var navApplying = false;
+
+  function currentTopView() {
+    var views = ['agentView', 'brainView', 'calView'];
+    for (var i = 0; i < views.length; i++) {
+      var elx = $(views[i]);
+      if (elx && !elx.hidden) return views[i];
+    }
+    return 'channelView';
+  }
+
+  function refreshNavButtons() {
+    var back = $('navBackBtn');
+    var fwd = $('navForwardBtn');
+    if (back) {
+      var canBack = navIndex > 0;
+      back.disabled = !canBack;
+      back.style.opacity = canBack ? '' : '.45';
+      back.style.cursor = canBack ? 'pointer' : 'default';
+    }
+    if (fwd) {
+      var canFwd = navIndex >= 0 && navIndex < navHistory.length - 1;
+      fwd.disabled = !canFwd;
+      fwd.style.opacity = canFwd ? '' : '.45';
+      fwd.style.cursor = canFwd ? 'pointer' : 'default';
+    }
+  }
+
+  function navPush(entry) {
+    if (navApplying) return;
+    var cur = navHistory[navIndex];
+    if (cur && cur.type === entry.type && cur.id === entry.id) return;
+    navHistory = navHistory.slice(0, navIndex + 1);
+    navHistory.push(entry);
+    navIndex = navHistory.length - 1;
+    if (navHistory.length > 100) {
+      navHistory = navHistory.slice(navHistory.length - 100);
+      navIndex = navHistory.length - 1;
+    }
+    refreshNavButtons();
+  }
+
+  function showOnlyView(viewId) {
+    ['channelView', 'agentView', 'brainView', 'calView'].forEach(function (id) {
+      var elx = $(id);
+      if (elx) elx.hidden = id !== viewId;
+    });
+  }
+
+  function applyNavEntry(entry) {
+    navApplying = true;
+    try {
+      // Always leave overlays first so Back from a board/computer lands clean.
+      var boardEditor = $('boardEditor');
+      if (boardEditor) boardEditor.hidden = true;
+      var computerPanel = $('computerPanel');
+      if (computerPanel) computerPanel.hidden = true;
+      var channelViewEl = $('channelView');
+      if (channelViewEl) channelViewEl.classList.remove('split');
+      var boardEditorEl = $('boardEditor');
+      if (boardEditorEl) { boardEditorEl.hidden = true; boardEditorEl.classList.remove('board-expanded'); }
+
+      if (entry.type === 'channel') {
+        showOnlyView('channelView');
+        if (entry.id && entry.id !== state.activeChannelId) {
+          openChannel(entry.id);
+        } else if (entry.name) {
+          setChannelHeader(entry.name);
+        }
+      } else if (entry.type === 'view') {
+        showOnlyView(entry.id);
+        if (entry.id === 'brainView') loadBrain();
+      }
+    } finally {
+      navApplying = false;
+      refreshNavButtons();
+    }
+  }
+
+  function navGo(delta) {
+    var next = navIndex + delta;
+    if (next < 0 || next >= navHistory.length) return;
+    navIndex = next;
+    applyNavEntry(navHistory[navIndex]);
+    refreshNavButtons();
+  }
+
+  function wireNav() {
+    var back = $('navBackBtn');
+    var fwd = $('navForwardBtn');
+    if (back) back.addEventListener('click', function () { navGo(-1); });
+    if (fwd) fwd.addEventListener('click', function () { navGo(1); });
+
+    // Sidebar toggle (panel button in the workspace head): collapse to the
+    // slim icon rail and back. Remembered per browser.
+    var panelBtn = document.querySelector('.panel-btn');
+    var appEl = document.querySelector('.app');
+    function applyCollapsed(collapsed) {
+      if (appEl) appEl.classList.toggle('sidebar-collapsed', collapsed);
+      if (panelBtn) {
+        panelBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        panelBtn.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+      }
+      try { localStorage.setItem('aa.sidebarCollapsed', collapsed ? '1' : ''); } catch (e) {}
+    }
+    var startCollapsed = false;
+    try { startCollapsed = localStorage.getItem('aa.sidebarCollapsed') === '1'; } catch (e) {}
+    applyCollapsed(startCollapsed);
+    if (panelBtn) panelBtn.addEventListener('click', function () {
+      applyCollapsed(!(appEl && appEl.classList.contains('sidebar-collapsed')));
+    });
+
+    // Collapsed-rail buttons reuse the full-sidebar actions.
+    document.querySelectorAll('.rail-item').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var target = btn.getAttribute('data-rail');
+        if (target === 'create') {
+          var menuNow = $('createMenu');
+          if (menuNow && !menuNow.hidden) closeCreateMenu();
+          else openCreateMenuFrom(btn);
+        } else if (target === 'agents') {
+          var agentsBtn = $('agentsBtn');
+          if (agentsBtn) agentsBtn.click();
+        } else if (target === 'channels') {
+          openBrowse();
+          return;
+          var addCh = document.querySelector('[data-section] [aria-label="Add channel"]');
+          if (addCh) addCh.click();
+        } else if (target === 'dms') {
+          var dms = state.conversations.filter(function (c) { return c.kind === 'dm'; });
+          if (dms.length) openConversation(dms[0].id, dms[0].name || 'Direct message');
+          else {
+            openDmPicker();
+          }
+        }
+      });
+    });
+    document.addEventListener('keydown', function (e) {
+      var tag = (document.activeElement && document.activeElement.tagName) || '';
+      if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+      if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navGo(-1); }
+      if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navGo(1); }
+    });
+
+    // Boards tab: open the first board in the split panel (right side),
+    // exactly like the reference — the boards list stays on the left.
+    document.querySelectorAll('.tab[data-tab="Boards"]').forEach(function (tabBtn) {
+      tabBtn.addEventListener('click', function () {
+        setTimeout(function () {
+          var editor = $('boardEditor');
+          if (!editor || !editor.hidden) return;
+          var first = document.querySelector('#boardsGrid .board-thumb');
+          if (first) first.click();
+        }, 0);
+      }, true);
+    });
+
+    // Record channel opens (override the existing helper used by clicks).
+    var originalOpenChannel = openChannel;
+    openChannel = function (channelId) {
+      var result = originalOpenChannel(channelId);
+      var ch = state.channels.filter(function (c) { return c.id === channelId; })[0];
+      navPush({ type: 'channel', id: channelId, name: ch ? ch.name : undefined });
+      refreshNavButtons();
+      return result;
+    };
+
+    // Record full-view opens (agent / brain / calendar buttons already exist).
+    [['agentsBtn'], ['brainBtn'], ['calendarBtn']].forEach(function (pair) {
+      var btn = $(pair[0]);
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        setTimeout(function () {
+          var view = currentTopView();
+          if (view !== 'channelView') navPush({ type: 'view', id: view });
+        }, 0);
+      }, true);
+    });
+
+    // "Back to channel" affordances inside those views count as going back.
+    ['brainBack', 'agentCancelBtn'].forEach(function (id) {
+      var btn = $(id);
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        setTimeout(function () { navGo(-1); }, 0);
+      });
+    });
+    var calClose = $('calCloseBtn');
+    if (calClose) calClose.addEventListener('click', function () { setTimeout(function () { navGo(-1); }, 0); });
+
+    refreshNavButtons();
+  }
+
+
+  // ---------------- Create menu (rail) / DM / Routine / Browse / People / Members ----------------
+
+  function openCreateMenuFrom(anchorEl) {
+    var menu = $('createMenu');
+    if (!menu || !anchorEl) return;
+    var r = anchorEl.getBoundingClientRect();
+    var menuW = Math.min(288, window.innerWidth - 32);
+    var left, top;
+    if (document.querySelector('.app').classList.contains('sidebar-collapsed')) {
+      left = Math.min(r.right + 12, window.innerWidth - menuW - 12);
+      top = Math.max(12, Math.min(r.top, window.innerHeight - 270));
+    } else {
+      left = Math.max(12, Math.min(r.left, window.innerWidth - menuW - 12));
+      top = r.bottom + 8;
+    }
+    menu.style.width = menuW + 'px';
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    menu.hidden = false;
+  }
+  function closeCreateMenu() { var m = $('createMenu'); if (m) m.hidden = true; }
+  function closeDialog(id) { var x = $(id); if (x) x.hidden = true; }
+  function openChannelModalLive() {
+    var backdrop = $('channelModalBackdrop');
+    if (backdrop) backdrop.hidden = false;
+    var nameEl = $('channelName');
+    if (nameEl) nameEl.focus();
+  }
+
+  // ---- Browse channels ----
+  var browseFilter = 'all';
+  function isJoinedChannel(ch) {
+    return !!(state.me && (ch.member_ids || []).map(String).indexOf(String(state.me.user_id)) !== -1);
+  }
+  function renderBrowse() {
+    var list = $('browseList');
+    if (!list) return;
+    list.innerHTML = '';
+    var q = ($('browseSearch') ? $('browseSearch').value.trim().toLowerCase() : '');
+    var shown = 0;
+    state.channels.forEach(function (ch) {
+      if (q && (ch.name || '').toLowerCase().indexOf(q) === -1 && (ch.description || '').toLowerCase().indexOf(q) === -1) return;
+      var joined = isJoinedChannel(ch);
+      var archived = !!ch.archived_at;
+      if (browseFilter === 'joined' && !joined) return;
+      if (browseFilter === 'canjoin' && (joined || archived || ch.visibility === 'private')) return;
+      if (browseFilter === 'archived' && !archived) return;
+      if (browseFilter === 'all' && archived) return;
+      shown++;
+      var row = document.createElement('div');
+      row.className = 'browse-row';
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      var hash = document.createElement('span');
+      hash.className = 'browse-hash';
+      hash.textContent = '#';
+      var info = document.createElement('div');
+      info.className = 'browse-info';
+      var nm = document.createElement('div');
+      nm.className = 'browse-name';
+      nm.textContent = ch.name || 'Unnamed channel';
+      var desc = document.createElement('div');
+      desc.className = 'browse-desc';
+      desc.textContent = ch.description || 'Everyone in the workspace.';
+      var meta = document.createElement('div');
+      meta.className = 'browse-meta';
+      var mc = (ch.member_ids || []).length;
+      meta.textContent = mc + (mc === 1 ? ' member' : ' members') + ' · ' +
+        (ch.visibility === 'private' ? 'Private' : 'Public') + (archived ? ' · Archived' : '');
+      info.appendChild(nm); info.appendChild(desc); info.appendChild(meta);
+      row.appendChild(hash); row.appendChild(info);
+      if (joined) {
+        var j = document.createElement('span');
+        j.className = 'browse-joined';
+        var av = document.createElement('span');
+        av.className = 'browse-av';
+        av.textContent = state.me ? initials(state.me.display_name) : 'J';
+        j.appendChild(av);
+        j.appendChild(document.createTextNode('Joined'));
+        row.appendChild(j);
+        row.addEventListener('click', function () { closeDialog('browseBackdrop'); openChannel(ch.id); });
+      } else if (!archived) {
+        var joinBtn = document.createElement('button');
+        joinBtn.type = 'button';
+        joinBtn.className = 'browse-join-btn';
+        joinBtn.textContent = 'Join';
+        joinBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          API.joinChannel(state.workspace.id, ch.id).then(function () {
+            toast('Joined #' + (ch.name || 'channel'));
+            return loadChannels();
+          }).then(function () { renderBrowse(); openChannel(ch.id); })
+           .catch(function (err) { toast(err.message); });
+        });
+        row.appendChild(joinBtn);
+      }
+      list.appendChild(row);
+    });
+    var empty = $('browseEmpty');
+    if (empty) empty.hidden = shown > 0;
+  }
+  function openBrowse() {
+    if (!state.online) { toast('Backend offline — connect to browse channels'); return; }
+    loadChannels().then(function () {
+      renderBrowse();
+      var b = $('browseBackdrop'); if (b) b.hidden = false;
+      var search = $('browseSearch'); if (search) search.focus();
+    });
+  }
+
+  // ---- DM picker ----
+  function renderDmPeople() {
+    var list = $('dmPeopleList');
+    if (!list) return;
+    list.innerHTML = '';
+    var q = ($('dmSearch') ? $('dmSearch').value.trim().toLowerCase() : '');
+    var shown = 0;
+    (state.members || []).forEach(function (m) {
+      if (state.me && m.user_id === state.me.user_id) return;
+      var name = state.membersById[m.user_id] || 'Member';
+      if (q && name.toLowerCase().indexOf(q) === -1) return;
+      shown++;
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'people-row';
+      var av = document.createElement('span');
+      av.className = 'people-av';
+      av.textContent = initials(name);
+      var info = document.createElement('span');
+      info.className = 'people-info';
+      var nm = document.createElement('div');
+      nm.className = 'people-name';
+      nm.textContent = name;
+      var rl = document.createElement('div');
+      rl.className = 'people-role';
+      rl.textContent = m.role === 'manager' ? 'Manager' : 'Member';
+      info.appendChild(nm); info.appendChild(rl);
+      row.appendChild(av); row.appendChild(info);
+      row.addEventListener('click', function () {
+        API.createDM(state.workspace.id, m.user_id).then(function (conv) {
+          closeDialog('dmBackdrop');
+          return loadConversations().then(function () {
+            openConversation(conv.id, name);
+            toast('Direct message with ' + name);
+          });
+        }).catch(function (err) { toast(err.message); });
+      });
+      list.appendChild(row);
+    });
+    var empty = $('dmEmpty');
+    if (empty) empty.hidden = shown > 0;
+  }
+  function openDmPicker() {
+    if (!state.online) { toast('Backend offline'); return; }
+    renderDmPeople();
+    var b = $('dmBackdrop'); if (b) b.hidden = false;
+    var search = $('dmSearch'); if (search) search.focus();
+  }
+
+  // ---- Routine creator ----
+  function fillRoutineChannels() {
+    var sel = $('routineChannel');
+    if (!sel) return;
+    sel.innerHTML = '';
+    state.channels.forEach(function (ch) {
+      var opt = document.createElement('option');
+      opt.value = ch.id;
+      opt.textContent = '#' + (ch.name || 'channel');
+      sel.appendChild(opt);
+    });
+    if (state.activeChannelId) sel.value = state.activeChannelId;
+    if (!state.channels.length) {
+      var opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No channels yet — create one first';
+      sel.appendChild(opt);
+    }
+  }
+  function openRoutine() {
+    if (!state.online) { toast('Backend offline'); return; }
+    fillRoutineChannels();
+    var b = $('routineBackdrop'); if (b) b.hidden = false;
+    var n = $('routineName'); if (n) n.focus();
+  }
+  function submitRoutine(e) {
+    e.preventDefault();
+    var nameEl = $('routineName'), channelEl = $('routineChannel'), everyEl = $('routineEvery'),
+      msgEl = $('routineMessage'), taskEl = $('routineTask'), approvalEl = $('routineApproval');
+    var name = nameEl ? nameEl.value.trim() : '';
+    var channelId = channelEl ? channelEl.value : '';
+    var message = msgEl ? msgEl.value.trim() : '';
+    if (!name) { toast('Give the routine a name'); if (nameEl) nameEl.focus(); return; }
+    if (!channelId) { toast('Create a channel first, then add the routine'); return; }
+    if (!message) { toast('Write the message this routine should post'); if (msgEl) msgEl.focus(); return; }
+    var actions = [{ type: 'post_message', conversation_id: channelId, body: message }];
+    var taskTitle = taskEl ? taskEl.value.trim() : '';
+    if (taskTitle) actions.push({ type: 'create_task', title: taskTitle });
+    API.createAutomation(state.workspace.id, {
+      name: name,
+      description: 'Scheduled routine created from the page',
+      trigger: 'schedule',
+      condition: {},
+      actions: actions,
+      is_enabled: true,
+      requires_approval: !!(approvalEl && approvalEl.checked),
+      schedule_config: { interval_seconds: Number(everyEl ? everyEl.value : 3600) }
+    }).then(function (rule) {
+      closeDialog('routineBackdrop');
+      toast('Routine "' + rule.name + '" created — running once now, then on its schedule');
+      return API.triggerAutomation(state.workspace.id, rule.id, {});
+    }).then(function () {
+      if (state.activeChannelId) loadMessages(state.activeChannelId);
+      loadTasks();
+    }).catch(function (err) { toast('Could not create routine: ' + err.message); });
+  }
+
+  // ---- People dialog ----
+  var peopleInChannel = {};
+  function loadChannelMemberIds() {
+    if (!state.activeChannelId || !state.online) return Promise.resolve();
+    return API.listConversationMembers(state.workspace.id, state.activeChannelId)
+      .then(function (rows) {
+        peopleInChannel = {};
+        (rows || []).forEach(function (r) { peopleInChannel[r.user_id] = true; });
+      })
+      .catch(function () {
+        var ch = state.channels.filter(function (c) { return c.id === state.activeChannelId; })[0];
+        peopleInChannel = {};
+        if (ch) (ch.member_ids || []).forEach(function (id) { peopleInChannel[id] = true; });
+      });
+  }
+  function peopleRoleLabel(m) {
+    if (state.workspace && m.user_id === state.workspace.owner_id) return 'Owner';
+    return m.role === 'manager' ? 'Manager' : 'Member';
+  }
+  function renderPeople() {
+    var list = $('peopleList');
+    if (!list) return;
+    list.innerHTML = '';
+    var q = ($('peopleSearch') ? $('peopleSearch').value.trim().toLowerCase() : '');
+    var shown = 0;
+    (state.members || []).forEach(function (m) {
+      var isYou = !!(state.me && m.user_id === state.me.user_id);
+      var name = state.membersById[m.user_id] || 'Member';
+      if (q && name.toLowerCase().indexOf(q) === -1 && (m.email || '').toLowerCase().indexOf(q) === -1) return;
+      shown++;
+      var inChannel = !!peopleInChannel[m.user_id];
+      var row = document.createElement('div');
+      row.className = 'people-row' + (inChannel ? ' is-in' : '');
+      var av = document.createElement('span');
+      av.className = 'people-av';
+      av.textContent = initials(name);
+      if (isYou) {
+        var dot = document.createElement('span');
+        dot.className = 'on-dot';
+        av.appendChild(dot);
+      }
+      var info = document.createElement('span');
+      info.className = 'people-info';
+      var nm = document.createElement('div');
+      nm.className = 'people-name';
+      nm.textContent = name + (isYou ? ' (You)' : '');
+      var rl = document.createElement('div');
+      rl.className = 'people-role';
+      rl.textContent = peopleRoleLabel(m);
+      info.appendChild(nm); info.appendChild(rl);
+      row.appendChild(av); row.appendChild(info);
+      if (!isYou) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'people-add';
+        btn.textContent = inChannel ? 'In channel ✓' : 'Add';
+        btn.addEventListener('click', function () {
+          if (inChannel) return;
+          if (!state.activeChannelId) { toast('Open a channel first'); return; }
+          API.addConversationMembers(state.workspace.id, state.activeChannelId, [m.user_id])
+            .then(function () {
+              peopleInChannel[m.user_id] = true;
+              toast(name + ' added to #' + (currentChannelName() || 'channel'));
+              renderPeople();
+              loadChannels();
+              refreshMembersModalLive();
+            }).catch(function (err) { toast(err.message); });
+        });
+        row.appendChild(btn);
+      }
+      list.appendChild(row);
+    });
+    if (!shown) list.appendChild(el('p', 'browse-empty', 'No people match your search.'));
+  }
+  function openPeople() {
+    if (!state.online) { toast('Backend offline'); return; }
+    var sub = $('peopleSubtitle');
+    if (sub) sub.textContent = '#' + (currentChannelName() || 'channel') + ' · new';
+    var box = $('peopleInviteBox'); if (box) box.hidden = true;
+    var res = $('peopleInviteResult'); if (res) res.textContent = '';
+    loadChannelMemberIds().then(function () {
+      renderPeople();
+      var b = $('peopleBackdrop'); if (b) b.hidden = false;
+      var search = $('peopleSearch'); if (search) search.focus();
+    });
+  }
+
+  // ---- Channel members modal (live) ----
+  var membersLinkedAgents = {};
+  function openMembersModalLive(tab) {
+    if (!state.online) { toast('Backend offline'); return; }
+    if (!state.activeChannelId) { toast('Open a channel first'); return; }
+    var backdrop = $('membersBackdrop');
+    if (backdrop) backdrop.hidden = false;
+    var tabBtn = (tab === 'Agents' ? $('membersAgentsTab') : $('membersPeopleTab'));
+    if (tabBtn) tabBtn.click();
+    setTimeout(refreshMembersModalLive, 0);
+  }
+  function refreshMembersModalLive() {
+    if (!state.activeChannelId || !state.online) return;
+    var query = ($('membersSearch') ? $('membersSearch').value.trim().toLowerCase() : '');
+    loadChannelMemberIds().then(function () {
+      var peopleList = $('membersPeopleList');
+      if (peopleList) {
+        peopleList.innerHTML = '';
+        var shownPeople = 0;
+        (state.members || []).forEach(function (m) {
+          if (!peopleInChannel[m.user_id]) return;
+          var name = state.membersById[m.user_id] || 'Member';
+          if (query && name.toLowerCase().indexOf(query) === -1) return;
+          shownPeople++;
+          var row = document.createElement('div');
+          row.className = 'members-person-row';
+          var av = document.createElement('div');
+          av.className = 'members-person-av';
+          av.textContent = initials(name);
+          var nm = document.createElement('span');
+          nm.className = 'members-person-name';
+          var isYou = state.me && m.user_id === state.me.user_id;
+          nm.textContent = name + (isYou ? ' (You)' : '');
+          var sub = document.createElement('span');
+          sub.className = 'members-person-name';
+          sub.style.cssText = 'color:#6b7382;font-size:12.5px;margin-left:8px';
+          sub.textContent = peopleRoleLabel(m);
+          row.appendChild(av); row.appendChild(nm); row.appendChild(sub);
+          peopleList.appendChild(row);
+        });
+        var emptyP = $('membersPeopleEmpty');
+        if (emptyP) emptyP.hidden = shownPeople > 0;
+      }
+      var pc = $('membersPeopleCount');
+      if (pc) pc.textContent = String(Object.keys(peopleInChannel).length);
+      return API.listConversationAgents(state.workspace.id, state.activeChannelId)
+        .then(function (links) {
+          membersLinkedAgents = {};
+          (links || []).forEach(function (l) { membersLinkedAgents[l.agent_id] = l; });
+          var ac = $('membersAgentsCount');
+          if (ac) ac.textContent = String(Object.keys(membersLinkedAgents).length);
+          renderMembersAgentsLiveList(query);
+          renderMembersStackLive();
+        })
+        .catch(function () { renderMembersAgentsLiveList(query); });
+    }).catch(function () {});
+  }
+  function renderMembersAgentsLiveList(query) {
+    var list = $('membersAgentsList');
+    if (!list) return;
+    list.innerHTML = '';
+    var shown = 0;
+    state.agents.forEach(function (agent) {
+      if (query && agent.name.toLowerCase().indexOf(query) === -1) return;
+      shown++;
+      var linked = !!membersLinkedAgents[agent.id];
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'members-agent-row' + (linked ? ' sel' : '');
+      row.setAttribute('aria-pressed', linked ? 'true' : 'false');
+      row.setAttribute('aria-label', (linked ? 'Remove ' : 'Add ') + agent.name + ' from this channel');
+      var av = document.createElement('span');
+      av.className = 'members-agent-av';
+      av.textContent = initials(agent.name);
+      av.style.cssText = 'background:' + (agent.profile_color || '#7c5cff') + '33;border:2px solid ' + (agent.profile_color || '#7c5cff') + ';border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px';
+      var text = document.createElement('span');
+      text.className = 'members-agent-text';
+      var nm = document.createElement('span');
+      nm.className = 'members-agent-name';
+      nm.textContent = agent.name;
+      var sub = document.createElement('span');
+      sub.className = 'members-agent-sub';
+      sub.textContent = linked ? 'In this channel · @' + agent.slug : 'Available to add · @' + agent.slug;
+      text.appendChild(nm);
+      text.appendChild(document.createElement('br'));
+      text.appendChild(sub);
+      var check = document.createElement('span');
+      check.className = 'members-check' + (linked ? ' on' : '');
+      check.textContent = linked ? '✓' : '';
+      row.appendChild(av); row.appendChild(text); row.appendChild(check);
+      row.addEventListener('click', function () {
+        if (!state.activeChannelId) return;
+        if (linked) {
+          API.unlinkAgent(state.workspace.id, state.activeChannelId, agent.id)
+            .then(function () { toast(agent.name + ' removed from this channel'); refreshMembersModalLive(); })
+            .catch(function (err) { toast(err.message); });
+        } else {
+          API.linkAgent(state.workspace.id, state.activeChannelId, { agent_id: agent.id, respond_mode: 'mention' })
+            .then(function () { toast(agent.name + ' added — mention @' + agent.slug + ' to invoke it'); refreshMembersModalLive(); })
+            .catch(function (err) { toast(err.message); });
+        }
+      });
+      list.appendChild(row);
+    });
+    var empty = $('membersAgentsEmpty');
+    if (empty) empty.hidden = shown > 0;
+    var hint = list.parentNode ? list.parentNode.querySelector('.members-hint') : null;
+    if (hint) {
+      hint.textContent = Object.keys(membersLinkedAgents).length > 0
+        ? 'Choose the agents available in this conversation.'
+        : 'You can add agents from the agent roster.';
+    }
+  }
+  function renderMembersStackLive() {
+    var stack = $('membersStack');
+    if (!stack) return;
+    stack.innerHTML = '';
+    var person = document.createElement('span');
+    person.className = 'stack-av';
+    person.textContent = state.me ? initials(state.me.display_name) : 'Y';
+    stack.appendChild(person);
+    Object.keys(membersLinkedAgents).forEach(function (agentId) {
+      var agent = state.agents.filter(function (a) { return a.id === agentId; })[0];
+      if (!agent) return;
+      var av = document.createElement('span');
+      av.className = 'stack-av';
+      av.textContent = initials(agent.name);
+      av.title = agent.name;
+      stack.appendChild(av);
+    });
+  }
+
+  function wireCreateMenuLive() {
+    // One capture-phase document handler runs BEFORE the page's own
+    // (toast-only) handlers, so Browse / Add agents / Add people / DM /
+    // Routine / rail-Create never double-fire.
+    document.addEventListener('click', function (e) {
+      var railCreate = e.target.closest ? e.target.closest('.rail-item[data-rail="create"]') : null;
+      if (railCreate) {
+        e.preventDefault(); e.stopPropagation();
+        var menu = $('createMenu');
+        if (menu && !menu.hidden) closeCreateMenu();
+        else openCreateMenuFrom(railCreate);
+        return;
+      }
+      var item = e.target.closest ? e.target.closest('.create-item') : null;
+      if (item && $('createMenu') && $('createMenu').contains(item)) {
+        var kind = item.getAttribute('data-create');
+        if (kind === 'DM') { e.preventDefault(); e.stopPropagation(); closeCreateMenu(); openDmPicker(); return; }
+        if (kind === 'Routine') { e.preventDefault(); e.stopPropagation(); closeCreateMenu(); openRoutine(); return; }
+        if (kind === 'Agent') { e.preventDefault(); e.stopPropagation(); closeCreateMenu(); openAgentViewLive(); return; }
+        if (kind === 'Channel') { e.preventDefault(); e.stopPropagation(); closeCreateMenu(); openChannelModalLive(); return; }
+      }
+      var addPeople = e.target.closest ? e.target.closest('#membersAddPeopleBtn') : null;
+      if (addPeople) { e.preventDefault(); e.stopPropagation(); openPeople(); return; }
+      var plus = e.target.closest ? e.target.closest('.plus-btn') : null;
+      if (plus) {
+        var card = plus.closest('.action-card');
+        var titleEl = card ? card.querySelector('.card-title') : null;
+        var title = titleEl ? titleEl.textContent.trim() : '';
+        if (title === 'Browse channels') { e.preventDefault(); e.stopPropagation(); openBrowse(); return; }
+        if (title === 'Add agents') { e.preventDefault(); e.stopPropagation(); openMembersModalLive('Agents'); return; }
+        if (title === 'Add people') { e.preventDefault(); e.stopPropagation(); openMembersModalLive('People'); return; }
+      }
+      var cardElse = e.target.closest ? e.target.closest('.action-card') : null;
+      if (cardElse && !e.target.closest('.plus-btn')) {
+        var t2 = cardElse.querySelector('.card-title');
+        var title2 = t2 ? t2.textContent.trim() : '';
+        if (title2 === 'Browse channels') openBrowse();
+        else if (title2 === 'Add agents') openMembersModalLive('Agents');
+        else if (title2 === 'Add people') openMembersModalLive('People');
+      }
+      var newDm = e.target.closest ? e.target.closest('[data-section] [aria-label="New direct message"]') : null;
+      if (newDm) { e.preventDefault(); e.stopPropagation(); openDmPicker(); }
+    }, true);
+
+    // Browse dialog wiring.
+    var browseClose = $('browseClose');
+    if (browseClose) browseClose.addEventListener('click', function () { closeDialog('browseBackdrop'); });
+    var browseBackdrop = $('browseBackdrop');
+    if (browseBackdrop) browseBackdrop.addEventListener('click', function (e) { if (e.target === browseBackdrop) closeDialog('browseBackdrop'); });
+    var browseSearch = $('browseSearch');
+    if (browseSearch) browseSearch.addEventListener('input', renderBrowse);
+    document.querySelectorAll('.browse-filter').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        browseFilter = btn.getAttribute('data-filter') || 'all';
+        document.querySelectorAll('.browse-filter').forEach(function (b) { b.classList.toggle('active', b === btn); });
+        renderBrowse();
+      });
+    });
+    var browseCreate = $('browseCreateBtn');
+    if (browseCreate) browseCreate.addEventListener('click', function () {
+      closeCreateMenu();
+      closeDialog('browseBackdrop');
+      openChannelModalLive();
+    });
+
+    // DM dialog wiring.
+    var dmClose = $('dmClose');
+    if (dmClose) dmClose.addEventListener('click', function () { closeDialog('dmBackdrop'); });
+    var dmBackdrop = $('dmBackdrop');
+    if (dmBackdrop) dmBackdrop.addEventListener('click', function (e) { if (e.target === dmBackdrop) closeDialog('dmBackdrop'); });
+    var dmSearch = $('dmSearch');
+    if (dmSearch) dmSearch.addEventListener('input', renderDmPeople);
+
+    // Routine dialog wiring.
+    var routineClose = $('routineClose');
+    if (routineClose) routineClose.addEventListener('click', function () { closeDialog('routineBackdrop'); });
+    var routineBackdrop = $('routineBackdrop');
+    if (routineBackdrop) routineBackdrop.addEventListener('click', function (e) { if (e.target === routineBackdrop) closeDialog('routineBackdrop'); });
+    var routineCancel = $('routineCancel');
+    if (routineCancel) routineCancel.addEventListener('click', function () { closeDialog('routineBackdrop'); });
+    var routineForm = $('routineForm');
+    if (routineForm) routineForm.addEventListener('submit', submitRoutine);
+
+    // People dialog wiring.
+    var peopleClose = $('peopleClose');
+    if (peopleClose) peopleClose.addEventListener('click', function () { closeDialog('peopleBackdrop'); });
+    var peopleBackdrop = $('peopleBackdrop');
+    if (peopleBackdrop) peopleBackdrop.addEventListener('click', function (e) { if (e.target === peopleBackdrop) closeDialog('peopleBackdrop'); });
+    var peopleDone = $('peopleDoneBtn');
+    if (peopleDone) peopleDone.addEventListener('click', function () { closeDialog('peopleBackdrop'); refreshMembersModalLive(); });
+    var peopleSearch = $('peopleSearch');
+    if (peopleSearch) peopleSearch.addEventListener('input', renderPeople);
+    var inviteBtn = $('peopleInviteBtn');
+    if (inviteBtn) inviteBtn.addEventListener('click', function () {
+      var box = $('peopleInviteBox');
+      var emailEl = $('peopleInviteEmail');
+      var result = $('peopleInviteResult');
+      if (!box || box.hidden) { if (box) box.hidden = false; if (emailEl) emailEl.focus(); return; }
+      var email = emailEl ? emailEl.value.trim() : '';
+      if (!email || email.indexOf('@') === -1) { if (result) result.textContent = 'Enter a valid email address.'; return; }
+      API.createInvitation(state.workspace.id, { email: email, role: 'member' })
+        .then(function (created) {
+          if (result) result.textContent = 'Invite created for ' + email + '. Share this accept token with them: ' + (created.token || '');
+          toast('Invitation created for ' + email);
+          if (emailEl) emailEl.value = '';
+        })
+        .catch(function (err) { if (result) result.textContent = err.message; });
+    });
+
+    // Members modal: live refresh after page renders its (mock) lists.
+    var membersSearchEl = $('membersSearch');
+    if (membersSearchEl) membersSearchEl.addEventListener('input', function () { setTimeout(refreshMembersModalLive, 0); });
+    var peopleTab = $('membersPeopleTab');
+    if (peopleTab) peopleTab.addEventListener('click', function () { setTimeout(refreshMembersModalLive, 0); }, true);
+    var agentsTab = $('membersAgentsTab');
+    if (agentsTab) agentsTab.addEventListener('click', function () { setTimeout(refreshMembersModalLive, 0); }, true);
+
+    // "New agent" / "Create an agent" shortcuts open the same page live.
+    ['yourAgentsNewBtn', 'membersCreateAgentBtn'].forEach(function (id) {
+      var btnx = $(id);
+      if (btnx) btnx.addEventListener('click', function () { openAgentViewLive(); }, true);
+    });
+
+    // Escape closes the new dialogs (page handler only knows its own).
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      ['browseBackdrop', 'dmBackdrop', 'routineBackdrop', 'peopleBackdrop'].forEach(function (id) { closeDialog(id); });
+    });
+  }
+
+  // Exposed for later phases / debugging.
+  window.AgentArenaLive = {
+    state: state,
+    openChannel: openChannel,
+    loadTasks: loadTasks,
+    loadBrain: loadBrain,
+    refreshMembersModal: refreshMembersModal,
+    refreshMembersModalLive: refreshMembersModalLive,
+    openBrowse: openBrowse,
+    openDmPicker: openDmPicker,
+    openRoutine: openRoutine,
+    openPeople: openPeople,
+    navBack: function () { navGo(-1); },
+    navForward: function () { navGo(1); },
+    navHistory: function () { return navHistory.slice(); },
+  };
+})();

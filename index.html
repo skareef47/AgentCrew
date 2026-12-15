@@ -1,0 +1,1202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>happy — demo group | AgentCrew</title>
+<link rel="stylesheet" href="styles.css?v=1797510000" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+</head>
+<body>
+<div class="bg-orb orb-1"></div>
+<div class="bg-orb orb-2"></div>
+<div class="bg-orb orb-3"></div>
+
+<div class="app">
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="sidebar">
+    <div class="ws-head">
+      <button class="icon-btn small panel-btn rail-top-btn" title="Toggle sidebar" aria-label="Toggle sidebar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/></svg>
+      </button>
+      <div class="ws-avatar">H</div>
+      <div class="ws-meta">
+        <div class="ws-name">happy</div>
+        <div class="ws-sub">Owner · 1 mem…</div>
+      </div>
+      <button class="icon-btn small" title="Switch workspace" aria-label="Switch workspace">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 9 5-5 5 5"/><path d="m7 15 5 5 5-5"/></svg>
+      </button>
+    </div>
+
+
+    <!-- Collapsed-rail navigation: only visible when the sidebar is collapsed -->
+    <nav class="rail-nav" aria-label="Primary">
+      <button type="button" class="rail-item" data-rail="create" aria-label="Create" title="Create">
+        <span class="rail-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+        <span class="rail-label">Create</span>
+      </button>
+      <button type="button" class="rail-item" data-rail="agents" aria-label="Agents" title="Agents">
+        <span class="rail-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M12 4h3"/><circle cx="9" cy="13.5" r=".6" fill="currentColor"/><circle cx="15" cy="13.5" r=".6" fill="currentColor"/><path d="M9.5 16.5h5"/></svg></span>
+        <span class="rail-label">Agents</span>
+      </button>
+      <button type="button" class="rail-item" data-rail="channels" aria-label="Channels" title="Channels">
+        <span class="rail-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 3 7 21M17 3l-2 18M4 8h17M3 16h17"/></svg></span>
+        <span class="rail-label">Channels</span>
+      </button>
+      <button type="button" class="rail-item" data-rail="dms" aria-label="Direct messages" title="Direct messages">
+        <span class="rail-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1L3 20l1-5.3A8.5 8.5 0 1 1 21 11.5Z"/></svg></span>
+        <span class="rail-label">DM's</span>
+      </button>
+    </nav>
+
+    <div class="create-wrap">
+      <div class="create-row">
+        <button class="btn-create" id="createBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="createMenu">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          Create
+        </button>
+        <button class="btn-agents" id="agentsBtn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M12 4h3"/><circle cx="9" cy="13.5" r=".6" fill="currentColor"/><circle cx="15" cy="13.5" r=".6" fill="currentColor"/><path d="M9.5 16.5h5"/></svg>
+          Agents
+        </button>
+      </div>
+    </div>
+
+    <div class="side-section">
+      <div class="side-label-row">
+        <span class="side-label">Pinned Agents</span>
+        <button class="icon-btn tiny" aria-label="More options"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+      </div>
+      <div class="pinned-row">
+        <button class="pinned-agent">
+          <span class="blob-wrap">
+            <svg viewBox="0 0 64 64" class="blob-svg" aria-label="ntg agent">
+              <path d="M14 18c-2-5 1-9 5-10 1 3 3 5 6 6M50 18c2-5-1-9-5-10-1 3-3 5-6 6" fill="#5fd3c4"/>
+              <ellipse cx="32" cy="36" rx="22" ry="20" fill="#7fe0d2"/>
+              <ellipse cx="32" cy="38" rx="15" ry="13" fill="#a5ecdf"/>
+              <path d="M20 34c2 2.5 5 2.5 7 0M37 34c2 2.5 5 2.5 7 0" stroke="#17695e" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+              <path d="M28 42c2.5 2 5.5 2 8 0" stroke="#17695e" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+              <ellipse cx="19" cy="41" rx="3.4" ry="2.2" fill="#ffb3c2" opacity=".9"/>
+              <ellipse cx="45" cy="41" rx="3.4" ry="2.2" fill="#ffb3c2" opacity=".9"/>
+            </svg>
+            <span class="online-dot"></span>
+          </span>
+          <span class="pinned-name">ntg</span>
+        </button>
+        <button class="pinned-agent">
+          <span class="blob-wrap">
+            <svg viewBox="0 0 64 64" class="blob-svg" aria-label="new one agent">
+              <path d="M18 14c0-4 3-7 7-7 1 3 3 5 7 6M46 14c0-4-3-7-7-7-1 3-3 5-7 6" fill="#ff8a3d"/>
+              <ellipse cx="32" cy="37" rx="22" ry="20" fill="#ffa05c"/>
+              <ellipse cx="32" cy="39" rx="15" ry="13" fill="#ffb984"/>
+              <path d="M20 35c2 2.5 5 2.5 7 0M37 35c2 2.5 5 2.5 7 0" stroke="#7a3403" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+              <path d="M28 43c2.5 2 5.5 2 8 0" stroke="#7a3403" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+              <ellipse cx="19" cy="42" rx="3.4" ry="2.2" fill="#ff7a59" opacity=".85"/>
+              <ellipse cx="45" cy="42" rx="3.4" ry="2.2" fill="#ff7a59" opacity=".85"/>
+            </svg>
+            <span class="online-dot"></span>
+          </span>
+          <span class="pinned-name">new one</span>
+        </button>
+        <button class="pinned-agent" id="pinAgentBtn">
+          <span class="blob-wrap pin-plus">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8a93a3" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </span>
+          <span class="pinned-name">Pin</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="side-section collapsible" data-section>
+      <div class="side-label-row">
+        <button class="side-label collapse-head">Channels
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="chev"><path d="m18 15-6-6-6 6"/></svg>
+        </button>
+        <span class="side-actions">
+          <button class="icon-btn tiny" aria-label="Add channel"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button class="icon-btn tiny" aria-label="Channel options"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+        </span>
+      </div>
+      <div class="collapse-body"></div>
+    </div>
+
+    <div class="side-section collapsible" data-section>
+      <div class="side-label-row">
+        <button class="side-label collapse-head">Direct Messages
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="chev"><path d="m18 15-6-6-6 6"/></svg>
+        </button>
+        <span class="side-actions">
+          <button class="icon-btn tiny" aria-label="New direct message"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button class="icon-btn tiny" aria-label="Direct message options"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+        </span>
+      </div>
+      <div class="collapse-body"></div>
+    </div>
+
+    <div class="side-spacer"></div>
+
+    <div class="user-foot">
+      <div class="user-avatar">Y</div>
+      <div class="user-meta">
+        <div class="user-name">You</div>
+        <div class="user-sub">AgentCrew</div>
+      </div>
+      <span class="signal-bars" title="Online" aria-label="Online">
+        <i></i><i></i><i></i><i></i><i></i>
+      </span>
+    </div>
+  </aside>
+
+  <!-- ============ MAIN ============ -->
+  <main class="main">
+    <div class="topbar">
+      <div class="topbar-left">
+        <button class="round-btn" id="navBackBtn" aria-label="Go back" title="Go back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg></button>
+        <button class="round-btn" id="navForwardBtn" aria-label="Go forward" title="Go forward"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>
+      </div>
+      <div class="topbar-right">
+        <button class="round-btn" aria-label="Search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+        <button class="brain-btn" id="brainBtn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M8.3 7.2 15.6 7.8M18 10.5c0 4-6 3.5-9.5 5.3"/></svg>
+          Brain
+        </button>
+        <button class="round-btn" aria-label="Notifications"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/></svg></button>
+        <button class="round-btn" id="calendarBtn" aria-label="Calendar"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10.5h18"/></svg></button>
+      </div>
+    </div>
+
+    <section class="panel" id="demoPanel">
+      <div id="channelView">
+      <header class="panel-head">
+        <div class="panel-title">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <h1>demo group</h1>
+        </div>
+        <div class="panel-head-right">
+          <div class="user-avatar sm" id="channelHeadAvatar">?</div>
+          <button class="head-icon" id="membersBtn" aria-label="Channel members" title="Channel members"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c.8-3.2 3.2-5 6-5s5.2 1.8 6 5"/><path d="M19 8v6M16 11h6"/></svg></button>
+          <button class="head-icon" aria-label="Search in channel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+          <button class="head-icon" aria-label="Edit channel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5 5 5L8.5 20.5H3.5v-5L14 5Z"/><path d="m12.5 6.5 5 5"/></svg></button>
+          <button class="head-icon" id="computerBtn" aria-label="Open computer" title="Computer"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8.5 21h7M12 17v4"/></svg></button>
+          <button class="head-icon" aria-label="More options"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
+        </div>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" role="tab" data-tab="Messages">Messages</button>
+        <button class="tab" role="tab" data-tab="Boards">Boards</button>
+        <button class="tab" role="tab" data-tab="Files">Files</button>
+        <button class="tab" role="tab" data-tab="Pinned">Pinned</button>
+        <button class="tab" role="tab" data-tab="Tasks">Tasks</button>
+      </nav>
+
+      <div id="messagesPane">
+      <div class="panel-scroll" id="panelScroll">
+        <div class="channel-hero">
+          <div class="hash-badge">#</div>
+          <h2>#demo group</h2>
+          <p>This is the beginning of the <strong>demo group</strong> channel.</p>
+        </div>
+
+        <div class="channel-topic" id="channelTopic">Everyone in the workspace.</div>
+
+<div class="cards-row">
+          <article class="action-card">
+            <div class="card-icon-area">
+              <span class="card-icon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3 7 21M17 3l-2 18M4 8h17M3 16h17"/><circle cx="17.5" cy="17.5" r="3.2" fill="white"/><path d="m19.9 19.9 2.1 2.1" stroke-width="1.7"/></svg>
+              </span>
+            </div>
+            <div class="card-foot">
+              <div>
+                <div class="card-title">Browse channels</div>
+                <div class="card-sub">Find a channel</div>
+              </div>
+              <button class="plus-btn" aria-label="Browse channels"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+            </div>
+          </article>
+
+          <article class="action-card">
+            <div class="card-icon-area">
+              <span class="card-icon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M12 4h3"/><circle cx="9" cy="13.5" r=".6" fill="currentColor"/><circle cx="15" cy="13.5" r=".6" fill="currentColor"/><path d="M9.5 16.5h5"/></svg>
+              </span>
+            </div>
+            <div class="card-foot">
+              <div>
+                <div class="card-title">Add agents</div>
+                <div class="card-sub">Bring agents here</div>
+              </div>
+              <button class="plus-btn" aria-label="Add agents"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+            </div>
+          </article>
+
+          <article class="action-card">
+            <div class="card-icon-area">
+              <span class="card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="3.5"/><path d="M4 20c.8-3.2 3.2-5 6-5 1.2 0 2.3.3 3.2.9"/><path d="M18.5 13.5v7M15 17h7"/></svg>
+              </span>
+            </div>
+            <div class="card-foot">
+              <div>
+                <div class="card-title">Add people</div>
+                <div class="card-sub">Bring people here</div>
+              </div>
+              <button class="plus-btn" aria-label="Add people"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+            </div>
+          </article>
+        </div>
+
+        <div class="messages" id="messages">
+          <div class="msg-text">this usually make demo</div>
+        </div>
+
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer" id="composer">
+          <textarea id="msgInput" rows="1" placeholder="Message demo group" aria-label="Message demo group"></textarea>
+          <div class="composer-bar">
+            <div class="composer-tools">
+              <button class="tool-btn" aria-label="Mention"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.8 7.8"/></svg></button>
+              <button class="tool-btn" aria-label="Attach file"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m20 12.5-8.5 8.5a5 5 0 0 1-7-7L12 6.5a3.5 3.5 0 0 1 5 5l-7 7a2 2 0 0 1-3-3l6-6"/></svg></button>
+              <button class="tool-btn" aria-label="Emoji"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.2 2 3.5 2 3.5-2 3.5-2"/><circle cx="9" cy="9.5" r=".7" fill="currentColor"/><circle cx="15" cy="9.5" r=".7" fill="currentColor"/></svg></button>
+              <button class="tool-btn aa" aria-label="Formatting">AA</button>
+            </div>
+            <div class="composer-send">
+              <button class="tool-btn" aria-label="Voice message"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+              <button class="send-btn" id="sendBtn" aria-label="Send message"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      </div><!-- /messagesPane -->
+
+      <!-- ============ BOARDS PANE ============ -->
+      <div class="boards-pane" id="boardsPane" hidden>
+        <div class="boards-main">
+          <div class="boards-head">
+            <h2>Boards <span id="boardsCount">3</span></h2>
+            <button type="button" class="new-board-btn" id="newBoardBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              New board
+            </button>
+          </div>
+          <div class="boards-scroll" id="boardsScroll">
+            <section class="templates-box">
+              <button type="button" class="templates-toggle" id="templatesToggle" aria-expanded="true">
+                <span>CHOOSE A TEMPLATE</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>
+              </button>
+              <div class="templates-grid" id="templatesGrid">
+                <button type="button" class="template-card" data-template="Blank canvas" data-kind="canvas">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="6" y="8" width="52" height="48" rx="4" fill="#fff" stroke="#cfd6e2" stroke-width="1.5"/><circle cx="16" cy="18" r="1.6" fill="#d9dee8"/><circle cx="26" cy="18" r="1.6" fill="#d9dee8"/><circle cx="36" cy="18" r="1.6" fill="#d9dee8"/><circle cx="46" cy="18" r="1.6" fill="#d9dee8"/><circle cx="16" cy="28" r="1.6" fill="#d9dee8"/><circle cx="26" cy="28" r="1.6" fill="#d9dee8"/><circle cx="36" cy="28" r="1.6" fill="#d9dee8"/><circle cx="46" cy="28" r="1.6" fill="#d9dee8"/><path d="M10 46c5-7 10 2 16-4s11 3 17-1" stroke="#e86a6a" stroke-width="2" stroke-linecap="round"/><rect x="40" y="38" width="12" height="10" rx="1.5" fill="#f4d35e"/></svg>
+                  <span>Blank canvas</span>
+                </button>
+                <button type="button" class="template-card" data-template="Document" data-kind="doc">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M16 6h26l8 9v43H16Z" fill="#fff" stroke="#cfd6e2" stroke-width="1.5"/><path d="M42 6v9h8" fill="#eef1f6" stroke="#cfd6e2" stroke-width="1.5"/><rect x="21" y="24" width="22" height="3" rx="1.5" fill="#c6cedd"/><rect x="21" y="32" width="22" height="3" rx="1.5" fill="#d7dde9"/><rect x="21" y="40" width="22" height="3" rx="1.5" fill="#d7dde9"/><rect x="21" y="48" width="14" height="3" rx="1.5" fill="#b7e4c7"/></svg>
+                  <span>Document</span>
+                </button>
+                <button type="button" class="template-card" data-template="Sheet" data-kind="sheet">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="6" y="8" width="52" height="48" rx="3" fill="#fff" stroke="#cfd6e2" stroke-width="1.5"/><rect x="6" y="8" width="52" height="10" fill="#dbeafe"/><path d="M6 18h52M6 28h52M6 38h52M6 48h52M23 8v48M40 8v48" stroke="#cfd6e2" stroke-width="1.2"/><rect x="42" y="30" width="13" height="6" rx="1" fill="#fde68a"/><rect x="9" y="40" width="11" height="6" rx="1" fill="#bbf7d0"/></svg>
+                  <span>Sheet</span>
+                </button>
+                <button type="button" class="template-card" data-template="Slides" data-kind="slides">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="8" y="6" width="48" height="34" rx="3" fill="#f1f0f7" stroke="#cfd6e2" stroke-width="1.5"/><rect x="13" y="12" width="30" height="22" fill="#fff" stroke="#cfd6e2"/><rect x="17" y="17" width="12" height="4" rx="2" fill="#c6cedd"/><circle cx="39" cy="26" r="3.4" fill="#c4b5fd"/><path d="M4 46h56" stroke="#cfd6e2" stroke-width="1.5"/><circle cx="16" cy="52" r="2.4" fill="#93c5fd"/><circle cx="26" cy="52" r="2.4" fill="#d9dee8"/><circle cx="36" cy="52" r="2.4" fill="#d9dee8"/><circle cx="46" cy="52" r="2.4" fill="#d9dee8"/></svg>
+                  <span>Slides</span>
+                </button>
+                <button type="button" class="template-card" data-template="Flowchart" data-kind="flow">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><ellipse cx="13" cy="16" rx="8.5" ry="5" fill="#d9f99d" stroke="#a3b18a" stroke-width="1.3"/><rect x="23" y="11" width="13" height="10" rx="2" fill="#fff" stroke="#cfd6e2" stroke-width="1.3"/><path d="M44 16l7 5-7 5-7-5Z" fill="#fde68a" stroke="#d4a017" stroke-width="1.3"/><path d="M21.5 16h15.5M37 16l.4.1M44 21v14M22 40h15.2M37 40l-.4.1M37 42l7 6" stroke="#9aa7bd" stroke-width="1.3"/><ellipse cx="13" cy="48" rx="8.5" ry="5" fill="#d9f99d" stroke="#a3b18a" stroke-width="1.3"/><rect x="23" y="43" width="13" height="10" rx="2" fill="#fbcfe8" stroke="#db2777" stroke-width="1.3"/></svg>
+                  <span>Flowchart</span>
+                </button>
+                <button type="button" class="template-card" data-template="Wireframe" data-kind="wireframe">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="6" y="8" width="52" height="48" rx="3" fill="#fff" stroke="#cfd6e2" stroke-width="1.5"/><path d="M6 22h52M6 44h52M22 8v14M22 22v22M39 22v22" stroke="#cfd6e2" stroke-width="1.2"/><path d="M14 14l8 8M22 14l-8 8M16 30h10" stroke="#c6cedd" stroke-width="1.2"/></svg>
+                  <span>Wireframe</span>
+                </button>
+                <button type="button" class="template-card" data-template="Brainstorm" data-kind="brainstorm">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="8" y="9" width="13" height="13" rx="2" fill="#fde68a"/><rect x="43" y="9" width="13" height="13" rx="2" fill="#fbcfe8"/><rect x="8" y="42" width="13" height="13" rx="2" fill="#bfdbfe"/><rect x="43" y="42" width="13" height="13" rx="2" fill="#bbf7d0"/><ellipse cx="32" cy="32" rx="13" ry="8" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.4"/><path d="M21 30 8 16M43 30l13-5M21 35l-13 7M43 35l13 7" stroke="#9aa7bd" stroke-width="1.3"/></svg>
+                  <span>Brainstorm</span>
+                </button>
+                <button type="button" class="template-card" data-template="Meeting notes" data-kind="notes">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M16 6h26l8 9v43H16Z" fill="#fff" stroke="#cfd6e2" stroke-width="1.5"/><path d="M42 6v9h8" fill="#eef1f6" stroke="#cfd6e2" stroke-width="1.5"/><rect x="21" y="22" width="18" height="3.4" rx="1.7" fill="#b9c4d6"/><circle cx="23" cy="32.8" r="2.4" fill="none" stroke="#9aa7bd" stroke-width="1.4"/><rect x="29" y="31" width="14" height="3.4" rx="1.7" fill="#d7dde9"/><circle cx="23" cy="42.8" r="2.4" fill="none" stroke="#9aa7bd" stroke-width="1.4"/><rect x="29" y="41" width="14" height="3.4" rx="1.7" fill="#d7dde9"/><circle cx="23" cy="52.8" r="2.4" fill="none" stroke="#9aa7bd" stroke-width="1.4"/><rect x="29" y="51" width="14" height="3.4" rx="1.7" fill="#d7dde9"/></svg>
+                  <span>Meeting notes</span>
+                </button>
+                <button type="button" class="template-card" data-template="Project brief" data-kind="doc">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M16 6h26l8 9v43H16Z" fill="#fff" stroke="#cfd6e2" stroke-width="1.5"/><path d="M42 6v9h8" fill="#eef1f6" stroke="#cfd6e2" stroke-width="1.5"/><rect x="21" y="22" width="18" height="4" rx="2" fill="#15181d" opacity=".75"/><rect x="21" y="32" width="22" height="3" rx="1.5" fill="#d7dde9"/><rect x="21" y="40" width="22" height="3" rx="1.5" fill="#fda4af"/><rect x="21" y="48" width="15" height="3" rx="1.5" fill="#fde68a"/></svg>
+                  <span>Project brief</span>
+                </button>
+                <button type="button" class="template-card" data-template="Project plan" data-kind="plan">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="6" y="10" width="52" height="44" rx="3" fill="#fff" stroke="#cfd6e2" stroke-width="1.5"/><rect x="12" y="17" width="12" height="7" rx="2" fill="#bbf7d0"/><rect x="29" y="17" width="12" height="7" rx="2" fill="#fbcfe8"/><rect x="46" y="17" width="7" height="7" rx="2" fill="#fef08a"/><rect x="12" y="29" width="12" height="7" rx="2" fill="#fef08a"/><rect x="29" y="29" width="12" height="7" rx="2" fill="#bfdbfe"/><rect x="46" y="29" width="7" height="7" rx="2" fill="#d9f99d"/><path d="M12 45h40M12 50h28" stroke="#c6cedd" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <span>Project plan</span>
+                </button>
+                <button type="button" class="template-card" data-template="Retro" data-kind="retro">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="8" y="10" width="14" height="44" rx="3" fill="#dcfce7" stroke="#a3b18a" stroke-width="1.2"/><rect x="25" y="10" width="14" height="44" rx="3" fill="#fce7f3" stroke="#db2777" stroke-width="1.2"/><rect x="42" y="10" width="14" height="44" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.2"/><rect x="12" y="16" width="6" height="8" rx="1.5" fill="#f0fdf4"/><rect x="29" y="16" width="6" height="8" rx="1.5" fill="#fdf2f8"/><rect x="46" y="16" width="6" height="8" rx="1.5" fill="#eff6ff"/><rect x="12" y="29" width="6" height="8" rx="1.5" fill="#f0fdf4"/><rect x="29" y="29" width="6" height="8" rx="1.5" fill="#fdf2f8"/><rect x="46" y="29" width="6" height="8" rx="1.5" fill="#eff6ff"/></svg>
+                  <span>Retro</span>
+                </button>
+                <button type="button" class="template-card" data-template="Database schema" data-kind="schema">
+                  <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="5" y="10" width="24" height="17" rx="3" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.2"/><rect x="9" y="15" width="16" height="2.6" rx="1.3" fill="#93c5fd"/><rect x="9" y="21" width="12" height="2.6" rx="1.3" fill="#bfdbfe"/><rect x="35" y="10" width="24" height="17" rx="3" fill="#dcfce7" stroke="#86efac" stroke-width="1.2"/><rect x="39" y="15" width="16" height="2.6" rx="1.3" fill="#86efac"/><rect x="39" y="21" width="12" height="2.6" rx="1.3" fill="#bbf7d0"/><rect x="20" y="37" width="24" height="17" rx="3" fill="#ede9fe" stroke="#c4b5fd" stroke-width="1.2"/><rect x="24" y="42" width="16" height="2.6" rx="1.3" fill="#c4b5fd"/><rect x="24" y="48" width="12" height="2.6" rx="1.3" fill="#ddd6fe"/><path d="M29 18h6M32 23v14M44 27v10" stroke="#9aa7bd" stroke-width="1.3"/></svg>
+                  <span>Database schema</span>
+                </button>
+              </div>
+            </section>
+
+            <div class="boards-here-label">Boards here</div>
+            <div class="boards-grid" id="boardsGrid"></div>
+          </div>
+        </div>
+
+        <aside class="board-editor" id="boardEditor" hidden>
+          <div class="board-editor-head">
+            <button type="button" class="board-editor-back board-panel-toggle" id="boardEditorBack" aria-label="Back to boards" title="Back to boards list">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="15" height="14" rx="2.5"/><path d="M21 5v14M11 9v6M15 9v6"/></svg>
+            </button>
+            <span class="board-editor-title"><strong>Board</strong>
+              <button type="button" class="board-editor-name" id="boardEditorNameBtn" aria-label="Rename board" title="Rename board">
+                <span id="boardEditorChannel">#general</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </span>
+            <span class="board-editor-name-sr" id="boardEditorName" style="display:none">Blank canvas 2</span>
+            <span class="board-editor-head-right">
+              <button type="button" class="board-share-btn" id="boardShareBtn">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                Share
+              </button>
+              <span class="board-chat-wrap"><button type="button" class="head-icon" id="boardChatBtn" aria-label="Board chat"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1L3 20l1-5.3A8.5 8.5 0 1 1 21 11.5Z"/></svg></button><button type="button" class="board-chat-caret" id="boardChatCaret" aria-label="Board chat options"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></span>
+              <button type="button" class="head-icon" id="boardMenuBtn" aria-label="Board options"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
+              <button type="button" class="head-icon" id="boardExpandBtn" aria-label="Expand board"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H4a1 1 0 0 0-1 1v4M16 3h4a1 1 0 0 1 1 1v4M8 21H4a1 1 0 0 1-1-1v-4M16 21h4a1 1 0 0 0 1-1v-4"/></svg></button>
+              <button type="button" class="head-icon" id="boardCloseBtn" aria-label="Close board"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+            </span>
+          </div>
+          <div class="board-canvas" id="boardCanvas">
+            <p class="board-canvas-hint" id="boardCanvasHint">Ask an agent in the chat: it puts ERDs, sheets, docs and diagrams here.</p>
+          </div>
+          <div class="board-editor-foot">
+            <button type="button" class="board-clock-btn" id="boardHistoryBtn" aria-label="Version history">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v4l3 2"/><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M3 12a9 9 0 0 1 2.6-6.4M3 4v5h5"/></svg>
+            </button>
+            <button type="button" class="board-zoom-btn" id="boardZoomBtn">100%
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="board-tools" role="toolbar" aria-label="Board tools">
+              <button type="button" class="board-tool active" data-tool="Select" aria-label="Select"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 7-6 1.5L10 18Z"/></svg></button>
+              <button type="button" class="board-tool" data-tool="Hand" aria-label="Hand (pan)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11V5.5a1.5 1.5 0 0 1 3 0V10m0-4.5v5m0-4.5a1.5 1.5 0 0 1 3 0v4.5m0-3.5a1.5 1.5 0 0 1 3 0V13c0 2.8-2 5-5 5s-4.5-1.2-6-3.5L4.6 12c-.4-1 .8-2 1.8-1.4L8 11.5Z"/></svg></button>
+              <button type="button" class="board-tool" data-tool="Note" aria-label="Note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="12" height="14" rx="2"/><path d="M8 9h6M8 13h6"/></svg></button>
+              <button type="button" class="board-tool" data-tool="Text" aria-label="Text"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5h14M12 5v13M9 21h6"/></svg></button>
+              <button type="button" class="board-tool" data-tool="Shape" aria-label="Shape"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/></svg></button>
+              <button type="button" class="board-tool" data-tool="Frames" aria-label="Frames"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5l4-8L10 4ZM20 4h-5l4 8-4 8h5a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1Z"/></svg></button>
+              <button type="button" class="board-tool" data-tool="Connector" aria-label="Connector"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 19 19 4"/><path d="m14 5 5-1-1 5"/></svg></button>
+              <button type="button" class="board-tool" data-tool="Image" aria-label="Image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17 4.5-4 3.5 3 3-2.5 4 3.5"/></svg></button>
+              <button type="button" class="board-tool" data-tool="Emoji" aria-label="Emoji"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.2 2 3.5 2 3.5-2 3.5-2"/><circle cx="9" cy="9.5" r=".7" fill="currentColor"/><circle cx="15" cy="9.5" r=".7" fill="currentColor"/></svg></button>
+              <span class="board-tools-sep"></span>
+              <button type="button" class="board-tool" id="boardUndoBtn" aria-label="Undo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+              <button type="button" class="board-tool" id="boardRedoBtn" aria-label="Redo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 7-5-7-5"/><path d="M20 9H9.5a5.5 5.5 0 0 1 0 11H13"/></svg></button>
+            </div>
+          </div>
+        </aside>
+      </div><!-- /boardsPane -->
+
+      <!-- ============ FILES PANE ============ -->
+      <div class="files-pane pane-page" id="filesPane" hidden>
+        <div class="files-head">
+          <h2>Files <span id="filesCount">0</span></h2>
+          <div class="files-tools">
+            <label class="files-search">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input type="search" id="filesSearch" placeholder="Search file names" aria-label="Search file names">
+            </label>
+            <div class="files-filter">
+              <button type="button" class="files-filter-btn" id="filesTypeBtn" aria-haspopup="true" aria-expanded="false"><span id="filesTypeLabel">All types</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="files-menu" id="filesTypeMenu" hidden></div>
+            </div>
+            <div class="files-filter">
+              <button type="button" class="files-filter-btn" id="filesWhereBtn" aria-haspopup="true" aria-expanded="false"><span id="filesWhereLabel">Everywhere</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="files-menu" id="filesWhereMenu" hidden></div>
+            </div>
+            <div class="files-filter">
+              <button type="button" class="files-filter-btn" id="filesWhoBtn" aria-haspopup="true" aria-expanded="false"><span id="filesWhoLabel">Everyone</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="files-menu" id="filesWhoMenu" hidden></div>
+            </div>
+            <div class="files-filter">
+              <button type="button" class="files-filter-btn" id="filesWhenBtn" aria-haspopup="true" aria-expanded="false"><span id="filesWhenLabel">Any time</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="files-menu" id="filesWhenMenu" hidden></div>
+            </div>
+            <div class="files-filter">
+              <button type="button" class="files-filter-btn" id="filesSortBtn" aria-haspopup="true" aria-expanded="false"><span id="filesSortLabel">Newest</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="files-menu" id="filesSortMenu" hidden></div>
+            </div>
+            <button type="button" class="files-upload-btn" id="filesUploadBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V6M6 11l6-6 6 6"/><path d="M4 21h16"/></svg>
+              Upload
+            </button>
+            <input type="file" id="filesInput" multiple hidden>
+            <div class="files-view-toggle" role="group" aria-label="Files view">
+              <button type="button" class="files-view-btn" id="filesListViewBtn" aria-label="List view"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+              <button type="button" class="files-view-btn active" id="filesGridViewBtn" aria-label="Grid view"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></button>
+            </div>
+          </div>
+        </div>
+        <div class="files-scroll" id="filesScroll">
+          <div class="files-grid" id="filesGrid"></div>
+          <div class="files-empty" id="filesEmpty" hidden>
+            <p>No files match your filters.</p>
+          </div>
+        </div>
+      </div><!-- /filesPane -->
+
+      <!-- ============ PINNED PANE ============ -->
+      <div class="pinned-pane pane-page" id="pinnedPane" hidden>
+        <div class="pinned-scroll">
+          <h2>Pinned messages</h2>
+          <div id="pinnedList"></div>
+          <p class="pinned-empty" id="pinnedEmpty">No pinned messages yet.</p>
+        </div>
+      </div><!-- /pinnedPane -->
+
+      <!-- ============ TASKS PANE ============ -->
+      <div class="tasks-pane pane-page" id="tasksPane" hidden>
+        <div class="tasks-scroll">
+          <div class="tasks-head">
+            <h2>Agent activity</h2>
+            <button type="button" class="new-task-btn" id="newTaskBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              New task
+            </button>
+          </div>
+          <p class="tasks-running" id="tasksRunning"></p>
+          <form class="task-form" id="taskForm" hidden>
+            <input type="text" id="taskNameInput" placeholder="What should the agent do?" aria-label="Task name" maxlength="120">
+            <select id="taskAgentSelect" aria-label="Assign agent">
+              <option value="">Unassigned</option>
+            </select>
+            <button type="submit" class="task-add-btn">Add task</button>
+            <button type="button" class="task-cancel-form-btn" id="taskFormCancel">Cancel</button>
+          </form>
+          <div id="tasksList"></div>
+          <p class="tasks-empty" id="tasksEmpty">No agent is currently running in this conversation.</p>
+        </div>
+      </div><!-- /tasksPane -->
+
+      <!-- ============ COMPUTER PANEL ============ -->
+      <aside class="computer-panel" id="computerPanel" hidden>
+        <div class="computer-head">
+          <button type="button" class="computer-side-icon" aria-label="Panel side">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="5" width="15" height="14" rx="2.5"/><path d="M21 5v14"/></svg>
+          </button>
+          <div class="computer-title">Computer <span id="computerAgentName">No agent</span></div>
+          <select class="computer-agent-select" id="computerAgentSelect" aria-label="Choose agent"></select>
+          <button type="button" class="head-icon" id="computerCloseBtn" aria-label="Close computer panel">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="computer-body">
+          <div class="computer-awake">
+            <div>
+              <div class="computer-awake-title">Awake</div>
+              <div class="computer-awake-sub">Awake <span id="computerAwakeMins">0</span> min this month · 40 h left</div>
+            </div>
+            <button type="button" class="head-icon" id="computerRefreshBtn" aria-label="Refresh computer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>
+            </button>
+          </div>
+          <div class="computer-allow-row">
+            <span id="computerAllowText">Create an agent to use the computer panel</span>
+            <button type="button" class="computer-allow-btn" id="computerAllowBtn">Allow</button>
+          </div>
+          <div class="computer-allow-row computer-autostart-row">
+            <span>Let agents start their own computers automatically</span>
+            <button type="button" class="computer-autostart-btn on" id="computerAutoStartBtn" aria-pressed="true">On</button>
+          </div>
+          <div class="computer-status-line" id="computerStatusLine">
+            <span class="computer-status-dot" id="computerStatusDot"></span>
+            <span id="computerStatusText">No computer started yet</span>
+            <span class="computer-status-meta" id="computerStatusMeta"></span>
+          </div>
+          <div class="computer-mode-toggle" role="group" aria-label="Computer mode">
+            <button type="button" class="computer-mode-btn active" data-mode="Screen">Screen</button>
+            <button type="button" class="computer-mode-btn" data-mode="Activity">Activity</button>
+            <button type="button" class="computer-mode-btn" data-mode="Logins">Logins</button>
+          </div>
+          <div class="computer-screen" id="computerScreen">
+            <div class="computer-screen-window">
+              <div class="computer-screen-titlebar">
+                <span class="computer-screen-title" id="computerPageTitle">about:blank — Chromium</span>
+                <span class="computer-screen-dots"><i></i><i></i><i></i></span>
+              </div>
+              <div class="computer-screen-addr"><span class="computer-nav-arrow">⟵</span><span class="computer-nav-arrow">⟶</span><span class="computer-nav-arrow">↻</span><span class="computer-addr-url" id="computerAddrUrl">about:blank</span></div>
+              <div class="computer-screen-page">
+                <p class="computer-screen-text" id="computerScreenText" hidden>No agent selected.</p>
+              </div>
+            </div>
+          </div>
+          <div class="computer-activity" id="computerActivity" hidden>
+            <div class="computer-event" style="opacity:.65">No agent activity yet. Create an agent and allow computer use to see its activity here.</div>
+          </div>
+          <div class="computer-logins" id="computerLogins" hidden>
+            <div class="computer-login-row"><span>Agent’s browser profile</span><span class="computer-login-state" id="computerLoginProfile">—</span></div>
+            <div class="computer-login-row"><span>Websites you sign into</span><span class="computer-login-state">Saved in the agent’s own isolated browser</span></div>
+            <div class="computer-login-row"><span>API keys &amp; passwords</span><span class="computer-login-state">Never shown in this panel</span></div>
+          </div>
+          <div class="computer-foot">
+            <span class="computer-watching" id="computerWatching">Watching</span>
+            <div class="computer-view-toggle" role="group" aria-label="View mode">
+              <button type="button" class="computer-view-btn active" data-view="View">View</button>
+              <button type="button" class="computer-view-btn" data-view="Take control">Take control</button>
+            </div>
+            <button type="button" class="computer-expand-btn" id="computerExpandBtn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H4a1 1 0 0 0-1 1v4M16 3h4a1 1 0 0 1 1 1v4M8 21H4a1 1 0 0 1-1-1v-4M16 21h4a1 1 0 0 0 1-1v-4"/></svg>
+              Expand
+            </button>
+          </div>
+        </div>
+      </aside>
+      </div><!-- /channelView -->
+
+      <!-- ============ CREATE AGENT VIEW ============ -->
+      <div class="agent-view" id="agentView" hidden>
+        <div class="agent-scroll" id="agentScroll">
+          <header class="agent-head">
+            <h2>Create an agent</h2>
+            <p>Give your agent a name, a job, and a familiar face.</p>
+          </header>
+
+          <div class="agent-layout">
+            <aside class="agent-preview-col">
+              <div class="agent-preview" id="agentPreview">
+                <div class="agent-preview-ring" id="agentPreviewRing">
+                  <svg viewBox="0 0 64 64" class="agent-preview-svg" id="agentPreviewSvg" aria-label="Agent preview"></svg>
+                </div>
+                <div class="agent-preview-name" id="agentPreviewName">Your agent</div>
+                <div class="agent-preview-sub" id="agentPreviewSub">Choose a primary job</div>
+              </div>
+            </aside>
+
+            <form class="agent-form" id="agentForm" novalidate>
+              <div class="field agent-field">
+                <label for="agentName">Name <span class="req">*</span></label>
+                <input type="text" id="agentName" placeholder="What should we call your agent?" autocomplete="off" />
+              </div>
+
+              <div class="field agent-field">
+                <label for="agentJob">Primary job <span class="req">*</span></label>
+                <input type="text" id="agentJob" placeholder="For example, competitor research" autocomplete="off" />
+              </div>
+
+              <div class="field agent-field">
+                <label for="agentInstructions">Detailed instructions</label>
+                <textarea id="agentInstructions" rows="4" placeholder="Describe responsibilities, preferred outputs, and when to ask for approval."></textarea>
+                <p class="field-hint">Saved as this agent's continuing instructions. You can give it individual tasks in conversation.</p>
+              </div>
+
+              <label class="check-row">
+                <input type="checkbox" id="agentPin" checked />
+                <span>Pin this agent in the sidebar</span>
+              </label>
+
+              <label class="radio-row">
+                <input type="radio" name="agentMode" value="Manual" checked />
+                <span>Manual · acts when tagged</span>
+              </label>
+              <label class="radio-row">
+                <input type="radio" name="agentMode" value="Auto" />
+                <span>Auto · can hand work to other agents</span>
+              </label>
+
+              <div class="agent-section-title">Character</div>
+              <div class="character-grid" id="characterGrid"></div>
+
+              <div class="agent-section-title">Profile color</div>
+              <div class="color-row" id="colorRow"></div>
+              <p class="field-hint profile-note">Your AgentCrew accent. The original character artwork stays unchanged.</p>
+
+              <div class="agent-foot-note">Uses your workspace's provider and model.</div>
+            </form>
+          </div>
+        </div>
+
+        <footer class="agent-actions">
+          <button type="button" class="agent-cancel" id="agentCancel">Cancel</button>
+          <button type="button" class="agent-create-btn" id="agentCreateBtn">Create agent</button>
+        </footer>
+      </div>
+
+      <!-- ============ BRAIN VIEW ============ -->
+      <div class="brain-view" id="brainView" hidden>
+        <div class="brain-topbar">
+          <button class="brain-panel-toggle" id="brainPanelToggle" aria-label="Toggle panel">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/></svg>
+          </button>
+          <div class="brain-top-right">
+            <div class="brain-search">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa1af" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input type="text" id="brainSearch" placeholder="Click a node to search…" autocomplete="off" />
+              <kbd>⌘K</kbd>
+            </div>
+            <div class="brain-hint-pill">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12V7a4 4 0 0 1 8 0v5M8 12H6a2 2 0 0 0-2 2v1a2 2 0 0 0 2 2h2m8-5h2a2 2 0 0 1 2 2v1a2 2 0 0 1-2 2h-2"/></svg>
+              Drag to pan
+            </div>
+          </div>
+        </div>
+
+        <div class="brain-body" id="brainBody">
+          <aside class="brain-left" id="brainLeft">
+            <div class="brain-left-head">
+              <span>Everything</span>
+              <span class="brain-left-tools">
+                <button class="icon-btn tiny" aria-label="Sort"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 9 5-5 5 5"/><path d="m7 15 5 5 5-5"/></svg></button>
+                <button class="icon-btn tiny" aria-label="Filter views"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+              </span>
+            </div>
+            <div class="brain-tree">
+              <button class="brain-tree-row" data-tree="projects">
+                <span class="tree-chev">›</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4h11l-2.5 4L16 12H5"/></svg>
+                Projects <span class="tree-count">1</span>
+              </button>
+              <button class="brain-tree-row" data-tree="people">
+                <span class="tree-chev">›</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="3.5"/><path d="M4 20c.8-3.2 3.2-5 6-5 1.2 0 2.3.3 3.2.9"/></svg>
+                People &amp; agents <span class="tree-count">1</span>
+              </button>
+            </div>
+            <div class="brain-left-foot">
+              <button class="brain-foot-link" id="brainAllPages">All pages</button>
+              <button class="brain-foot-link" id="brainRecent">Recent changes</button>
+            </div>
+          </aside>
+
+          <section class="brain-canvas-wrap">
+            <div class="brain-toolbar">
+              <div class="brain-filters" id="brainFilters" role="group" aria-label="Filter by kind">
+                <button type="button" class="brain-filter active" data-filter="All">All</button>
+                <button type="button" class="brain-filter" data-filter="Agent">Agent</button>
+                <button type="button" class="brain-filter" data-filter="Person">Person</button>
+                <button type="button" class="brain-filter" data-filter="Kind">Kind</button>
+                <button type="button" class="brain-filter" data-filter="Channel">Channel</button>
+              </div>
+              <div class="brain-legend">
+                <span><i class="dot dot-grey"></i>Projects</span>
+                <span><i class="dot dot-red"></i>People &amp; agents</span>
+                <span class="legend-sep"></span>
+                <span><i class="dot dot-grey small"></i>Bigger dots are referred to more</span>
+              </div>
+            </div>
+            <div class="brain-canvas" id="brainCanvas">
+              <div class="brain-graph" id="brainGraph">
+                <button type="button" class="brain-node node-red" data-kind="Person" data-name="People &amp; agents" aria-label="People and agents node" style="left:46%;top:52%"></button>
+                <button type="button" class="brain-node node-grey" data-kind="Kind" data-name="Projects" aria-label="Projects node" style="left:54%;top:48%"></button>
+              </div>
+            </div>
+            <div class="brain-canvas-foot">
+              <span>Drag to pan, scroll to zoom, double click a cluster to fly in</span>
+              <div class="brain-zoom">
+                <button id="brainZoomOut" aria-label="Zoom out">−</button>
+                <button id="brainZoomIn" aria-label="Zoom in">+</button>
+                <button id="brainZoomFit" aria-label="Fit view">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H4a1 1 0 0 0-1 1v4M16 3h4a1 1 0 0 1 1 1v4M8 21H4a1 1 0 0 1-1-1v-4M16 21h4a1 1 0 0 0 1-1v-4"/></svg>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <aside class="brain-right" id="brainRight">
+            <div class="brain-right-title" id="brainRightTitle">All things</div>
+            <div class="brain-right-sub">References</div>
+            <div class="brain-big-num" id="brainRefCount">0</div>
+            <div class="brain-stats">
+              <div><span class="brain-stat-label">Things</span><span class="brain-stat-num" id="brainThingsCount">2</span></div>
+              <div><span class="brain-stat-label"><i class="dot dot-green"></i>Facts</span><span class="brain-stat-num">0</span></div>
+              <div><span class="brain-stat-label"><i class="dot dot-red"></i>People</span><span class="brain-stat-num">1</span></div>
+            </div>
+            <div class="brain-by-kind">
+              <span class="brain-by-kind-label">By kind</span>
+              <div class="brain-by-toggle">
+                <button type="button" class="by-btn active" data-by="References">References</button>
+                <button type="button" class="by-btn" data-by="Things">Things</button>
+              </div>
+            </div>
+            <div class="brain-kind-row">
+              <div class="brain-kind-head"><span>People &amp; agents</span><span id="brainPeopleRefs">0</span></div>
+              <div class="brain-kind-bar"><i style="width:0%"></i></div>
+              <div class="brain-kind-note">1 thing</div>
+            </div>
+            <div class="brain-kind-row">
+              <div class="brain-kind-head"><span>Projects</span><span id="brainProjectRefs">0</span></div>
+              <div class="brain-kind-bar"><i style="width:0%"></i></div>
+              <div class="brain-kind-note">1 thing</div>
+            </div>
+            <button type="button" class="brain-back" id="brainBack">← Back to channel</button>
+          </aside>
+        </div>
+      </div>
+
+      <!-- ============ CALENDAR VIEW ============ -->
+      <div class="cal-view" id="calView" hidden>
+        <div class="cal-head">
+          <button class="cal-panel-toggle" id="calPanelToggle" aria-label="Toggle calendars panel">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/></svg>
+          </button>
+          <div class="cal-title-nav">
+            <button class="cal-nav-btn" id="calPrev" aria-label="Previous"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg></button>
+            <h2 id="calTitle">Sunday, December 13 2026</h2>
+            <button class="cal-nav-btn" id="calNext" aria-label="Next"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>
+          </div>
+          <div class="cal-head-right">
+            <button type="button" class="cal-create-btn" id="calCreateBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              Create
+            </button>
+            <div class="cal-view-toggle" role="group" aria-label="Calendar view">
+              <button type="button" class="cal-view-btn active" data-view="Day">Day</button>
+              <button type="button" class="cal-view-btn" data-view="Month">Month</button>
+            </div>
+            <button class="cal-head-icon" id="calSearchBtn" aria-label="Search calendar"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+            <button class="cal-head-icon" id="calCloseBtn" aria-label="Close calendar"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+          </div>
+        </div>
+
+        <div class="cal-body" id="calBody">
+          <aside class="cal-left" id="calLeft">
+            <div class="cal-side-title">Calendars</div>
+            <label class="cal-check-row">
+              <input type="checkbox" id="calMeetingsCal" checked data-accent="#8b5cf6" />
+              <span class="cal-check-box cal-accent-purple"></span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="#15181d"><path d="M12 3a7 7 0 0 1 7 7c0 2.4-1.3 4.2-2.5 5.5-.8.9-1.5 1.8-1.5 2.5H9c0-.7-.7-1.6-1.5-2.5C6.3 14.2 5 12.4 5 10a7 7 0 0 1 7-7Z"/><circle cx="12" cy="20" r="1.6"/></svg>
+              <span>AgentCrew meetings</span>
+            </label>
+
+            <div class="cal-side-title cal-side-gap">Agent work</div>
+            <div id="calWorkFilters"></div>
+
+            <div class="cal-side-title cal-side-gap">Agents</div>
+            <div id="calAgentFilters"></div>
+          </aside>
+
+          <section class="cal-main">
+            <div class="cal-main-toolbar" id="calDayToolbar">
+              <div class="cal-range-toggle" role="group" aria-label="Hours">
+                <button type="button" class="cal-range-btn active" data-range="24 hours">24 hours</button>
+                <button type="button" class="cal-range-btn" data-range="6 hours">6 hours</button>
+                <button type="button" class="cal-range-btn" data-range="1 hour">1 hour</button>
+              </div>
+              <div class="cal-legend">
+                <span><i class="cal-dot" style="background:#22c58a"></i>Done</span>
+                <span><i class="cal-dot" style="background:#15181d"></i>Running</span>
+                <span><i class="cal-dot" style="background:#7fb0e8"></i>Planned</span>
+                <span><i class="cal-dot" style="background:#e86a6a"></i>Failed</span>
+                <span><i class="cal-dot" style="background:#f0a832"></i>Didn't run</span>
+                <span><i class="cal-dot" style="background:#c3cad4"></i>Paused</span>
+              </div>
+            </div>
+
+            <div class="cal-day-view" id="calDayView">
+              <div class="cal-hours">
+                <span>12 AM</span><span>3 AM</span><span>6 AM</span><span>9 AM</span><span>12 PM</span><span>3 PM</span><span>6 PM</span>
+                <span class="cal-now-pill" id="calNowPill">Now · 11:24 PM</span>
+              </div>
+              <div class="cal-lane">
+                <span class="cal-lane-label">Meetings <span class="cal-lane-count">0</span></span>
+              </div>
+              <div class="cal-lane">
+                <span class="cal-lane-label">Routines <span class="cal-lane-count">0</span></span>
+              </div>
+              <div class="cal-empty">
+                <div class="cal-empty-title">Nothing this day</div>
+                <p>Create agent work or a meeting with + at the top.</p>
+              </div>
+              <div class="cal-now-line" id="calNowLine" aria-hidden="true"></div>
+            </div>
+
+            <div class="cal-month-view" id="calMonthView" hidden></div>
+          </section>
+
+          <aside class="cal-right">
+            <div class="cal-mini-head">
+              <span id="calMiniTitle">December 2026</span>
+              <span class="cal-mini-nav">
+                <button id="calMiniPrev" aria-label="Previous month"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg></button>
+                <button id="calMiniNext" aria-label="Next month"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>
+              </span>
+            </div>
+            <div class="cal-mini-controls">
+              <button type="button" class="cal-tz-select" id="calTzSelect">
+                <span class="cal-flag" aria-hidden="true"><i class="flag-saffron"></i><i class="flag-white"></i><i class="flag-green"></i></span>
+                India
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <button type="button" class="cal-today-btn" id="calTodayBtn">Today</button>
+            </div>
+            <div class="cal-mini-grid" id="calMiniGrid"></div>
+            <div class="cal-coming">
+              <div class="cal-coming-title">Coming up</div>
+              <p>Nothing coming up this week.</p>
+            </div>
+            <button type="button" class="cal-back" id="calBack">← Back to channel</button>
+          </aside>
+        </div>
+      </div>
+
+      <!-- ============ RIGHT SIDE PANEL (one panel only: file preview OR live board) ============ -->
+      <aside class="side-pane" id="sidePane" hidden>
+        <div class="file-preview-resizer" id="filePreviewResizer" title="Drag to resize"></div>
+      <div class="file-preview-pane" id="filePreviewPane">
+        <header class="file-preview-head">
+          <div class="file-preview-title">
+            <span class="file-preview-icon" id="filePreviewIcon">XL</span>
+            <div class="file-preview-names">
+              <div class="file-preview-name" id="filePreviewName">file.xlsx</div>
+              <div class="file-preview-sub" id="filePreviewSub">XLSX</div>
+            </div>
+          </div>
+          <div class="file-preview-actions">
+            <button type="button" class="file-preview-link-btn" id="filePreviewCopyBtn" title="Copy download link" aria-label="Copy download link"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></button>
+            <button type="button" class="file-preview-dl-btn" id="filePreviewDlBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M4 21h16"/></svg> Download</button>
+            <button type="button" class="file-preview-close no-drag" id="filePreviewCloseBtn" aria-label="Close preview"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+          </div>
+        </header>
+        <div class="file-preview-meta" id="filePreviewMeta"></div>
+        <div class="file-preview-body" id="filePreviewBody">
+          <div class="file-preview-loading">Loading preview…</div>
+        </div>
+      </div>
+
+      <!-- ============ LIVE WORKING BOARD (live.js shows what an agent is doing, inside the same right panel) ============ -->
+      <div class="work-board" id="workBoard" aria-label="Agent live activity">
+        <div class="work-board-head">
+          <div class="work-board-title">
+            <span class="work-board-dot" id="workBoardDot"></span>
+            <div>
+              <div class="work-board-name" id="workBoardName">Agent</div>
+              <div class="work-board-sub" id="workBoardSub">Working…</div>
+            </div>
+          </div>
+          <div class="work-board-actions">
+            <button type="button" class="work-board-stop" id="workBoardStop">Stop</button>
+            <button type="button" class="work-board-close" id="workBoardCloseBtn" aria-label="Close live board"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+          </div>
+        </div>
+        <div class="work-board-body">
+          <div class="work-board-task-label">Task</div>
+          <div class="work-board-task" id="workBoardTask">…</div>
+          <div class="work-board-task-label" style="margin-top:16px">What it’s doing</div>
+          <div class="work-board-steps" id="workBoardSteps"></div>
+          <div class="work-board-screen-label" id="workBoardScreenLabel" hidden>Computer screen</div>
+          <div class="work-board-screen" id="workBoardScreen" hidden></div>
+          <div class="work-board-empty" id="workBoardEmpty">Thinking — next step will appear here as it happens.</div>
+        </div>
+      </div>
+      </aside>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<div class="create-menu" id="createMenu" role="menu" aria-label="Create" hidden>
+  <div class="create-menu-title">Create</div>
+  <button class="create-item" role="menuitem" data-create="Agent">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M12 4h3"/><circle cx="9" cy="13.5" r=".6" fill="currentColor"/><circle cx="15" cy="13.5" r=".6" fill="currentColor"/><path d="M9.5 16.5h5"/></svg>
+    Agent
+  </button>
+  <button class="create-item" role="menuitem" data-create="Channel">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 7 20M17 4l-2 16M4 9h17M3 15h17"/></svg>
+    Channel
+  </button>
+  <button class="create-item" role="menuitem" data-create="DM">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1L3 20l1-5.3A8.5 8.5 0 1 1 21 11.5Z"/></svg>
+    DM
+  </button>
+  <button class="create-item" role="menuitem" data-create="Routine">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+    Routine
+  </button>
+</div>
+
+<!-- Create a channel modal -->
+<div class="modal-backdrop" id="channelModalBackdrop" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="channelModalTitle">
+    <div class="modal-head">
+      <div class="modal-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#15181d" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 7 20M17 4l-2 16M4 9h17M3 15h17"/></svg>
+      </div>
+      <div class="modal-titles">
+        <h2 id="channelModalTitle">Create a channel</h2>
+        <p>Set up a new channel for your team and agents.</p>
+      </div>
+      <button class="modal-close" id="channelModalClose" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+
+    <form id="channelForm" novalidate>
+      <div class="field">
+        <label for="channelName">Channel name</label>
+        <input type="text" id="channelName" placeholder="e.g. launch-planning" autocomplete="off" />
+      </div>
+
+      <div class="field">
+        <label for="channelDesc">Description</label>
+        <input type="text" id="channelDesc" placeholder="What will you work on here?" autocomplete="off" />
+      </div>
+
+      <div class="option-row">
+        <div class="option-text">
+          <div class="option-label">Type</div>
+          <div class="option-sub">Determine channel lifecycle &amp; cadence</div>
+        </div>
+        <div class="segmented" role="group" aria-label="Type" id="typeGroup">
+          <button type="button" class="seg-btn active" data-value="Temporary">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            Temporary
+          </button>
+          <button type="button" class="seg-btn" data-value="Ongoing">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 7 20M17 4l-2 16M4 9h17M3 15h17"/></svg>
+            Ongoing
+          </button>
+        </div>
+      </div>
+
+      <div class="option-row">
+        <div class="option-text">
+          <div class="option-label">Visibility</div>
+          <div class="option-sub">Control who can join and view content</div>
+        </div>
+        <div class="segmented" role="group" aria-label="Visibility" id="visibilityGroup">
+          <button type="button" class="seg-btn active" data-value="Private">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            Private
+          </button>
+          <button type="button" class="seg-btn" data-value="Public">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.5 9.5h17M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+            Public
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn-cancel" id="channelCancel">Cancel</button>
+        <button type="submit" class="btn-next" id="channelNext">Next</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Channel members modal -->
+<div class="modal-backdrop" id="membersBackdrop" hidden>
+  <div class="modal-card members-card" role="dialog" aria-modal="true" aria-labelledby="membersTitle">
+    <div class="members-head">
+      <h2 id="membersTitle">Channel members</h2>
+      <button class="modal-close" id="membersClose" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+
+    <div class="members-tabs-row">
+      <div class="members-tabs" role="tablist" aria-label="Members type">
+        <button type="button" class="members-tab active" id="membersPeopleTab" role="tab" aria-selected="true">People&nbsp;<span id="membersPeopleCount">1</span></button>
+        <button type="button" class="members-tab" id="membersAgentsTab" role="tab" aria-selected="false">Agents&nbsp;<span id="membersAgentsCount">3</span></button>
+      </div>
+      <div class="members-stack" id="membersStack" aria-hidden="true"></div>
+    </div>
+
+    <label class="members-search">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="search" id="membersSearch" placeholder="Find people or agents" aria-label="Find people or agents">
+    </label>
+
+    <div class="members-divider"></div>
+
+    <div class="members-pane" id="membersPeoplePane">
+      <button type="button" class="members-add-btn" id="membersAddPeopleBtn">Add people</button>
+      <div id="membersPeopleList"></div>
+      <p class="members-empty" id="membersPeopleEmpty" hidden>No people match your search.</p>
+    </div>
+
+    <div class="members-pane" id="membersAgentsPane" hidden>
+      <button type="button" class="members-add-btn" id="membersCreateAgentBtn">Create an agent</button>
+      <p class="members-hint">Choose the agents available in this conversation.</p>
+      <div id="membersAgentsList"></div>
+      <p class="members-empty" id="membersAgentsEmpty" hidden>No agents match your search.</p>
+    </div>
+  </div>
+</div>
+
+<!-- Your agents modal -->
+<div class="modal-backdrop" id="yourAgentsBackdrop" hidden>
+  <div class="modal-card your-agents-card" role="dialog" aria-modal="true" aria-labelledby="yourAgentsTitle">
+    <div class="your-agents-head">
+      <h2 id="yourAgentsTitle">Your agents</h2>
+      <button class="modal-close" id="yourAgentsClose" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <p class="your-agents-intro">Workspace agents are available across channels. Channel membership determines where they receive work.</p>
+    <div class="your-agents-subrow">
+      <div class="your-agents-subtitles">
+        <h3>Your agents</h3>
+        <p>Open a conversation or make room for a new teammate.</p>
+      </div>
+      <button type="button" class="your-agents-new-btn" id="yourAgentsNewBtn">New agent</button>
+    </div>
+    <label class="your-agents-auto">
+      <input type="checkbox" id="yourAgentsAutoStart">
+      <span class="your-agents-check-box" aria-hidden="true"></span>
+      <span>Agents I create start in auto in this workspace</span>
+    </label>
+    <div id="yourAgentsList"></div>
+    <p class="your-agents-empty" id="yourAgentsEmpty" hidden>No agents pinned. Create a new agent to get started.</p>
+  </div>
+</div>
+
+
+<!-- Browse channels -->
+<div class="modal-backdrop" id="browseBackdrop" hidden>
+  <div class="modal-card browse-card" role="dialog" aria-modal="true" aria-labelledby="browseTitle">
+    <div class="browse-head">
+      <h2 id="browseTitle">Browse channels</h2>
+      <button class="modal-close" id="browseClose" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="browse-tools">
+      <label class="browse-search">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" id="browseSearch" placeholder="Search channels" aria-label="Search channels" autocomplete="off" />
+      </label>
+      <button type="button" class="browse-create-btn" id="browseCreateBtn">+&nbsp; Create</button>
+    </div>
+    <div class="browse-filters-row">
+      <div class="browse-filters" role="group" aria-label="Filter channels">
+        <button type="button" class="browse-filter active" data-filter="all">All</button>
+        <button type="button" class="browse-filter" data-filter="joined">Your channels</button>
+        <button type="button" class="browse-filter" data-filter="canjoin">Can join</button>
+        <button type="button" class="browse-filter" data-filter="archived">Archived</button>
+      </div>
+      <span class="browse-sort">Recent activity</span>
+    </div>
+    <div id="browseList"></div>
+    <p class="browse-empty" id="browseEmpty" hidden>No channels match your search.</p>
+  </div>
+</div>
+
+<!-- New direct message -->
+<div class="modal-backdrop" id="dmBackdrop" hidden>
+  <div class="modal-card dm-card" role="dialog" aria-modal="true" aria-labelledby="dmTitle">
+    <div class="modal-head">
+      <div class="modal-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#15181d" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1L3 20l1-5.3A8.5 8.5 0 1 1 21 11.5Z"/></svg>
+      </div>
+      <div class="modal-titles">
+        <h2 id="dmTitle">New direct message</h2>
+        <p>Pick a person in this workspace to message.</p>
+      </div>
+      <button class="modal-close" id="dmClose" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="field">
+      <label for="dmSearch">Find a person</label>
+      <input type="search" id="dmSearch" placeholder="Search people…" autocomplete="off" />
+    </div>
+    <div id="dmPeopleList"></div>
+    <p class="browse-empty" id="dmEmpty" hidden>No people match your search.</p>
+  </div>
+</div>
+
+<!-- Create a routine -->
+<div class="modal-backdrop" id="routineBackdrop" hidden>
+  <div class="modal-card routine-card" role="dialog" aria-modal="true" aria-labelledby="routineTitle">
+    <div class="modal-head">
+      <div class="modal-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#15181d" stroke-width="1.9" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+      </div>
+      <div class="modal-titles">
+        <h2 id="routineTitle">Create a routine</h2>
+        <p>Schedule recurring work. It runs on an interval and posts the result to a channel.</p>
+      </div>
+      <button class="modal-close" id="routineClose" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <form id="routineForm" novalidate>
+      <div class="field">
+        <label for="routineName">Routine name</label>
+        <input type="text" id="routineName" placeholder="e.g. Morning standup summary" autocomplete="off" />
+      </div>
+      <div class="field">
+        <label for="routineChannel">Post to channel</label>
+        <select id="routineChannel"></select>
+      </div>
+      <div class="field">
+        <label for="routineEvery">Run every</label>
+        <select id="routineEvery">
+          <option value="60">1 minute (testing)</option>
+          <option value="3600" selected>1 hour</option>
+          <option value="86400">1 day</option>
+          <option value="604800">1 week</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="routineMessage">Message to post</label>
+        <input type="text" id="routineMessage" placeholder="e.g. Daily standup: share yesterday's progress and today's plan." autocomplete="off" />
+      </div>
+      <div class="field">
+        <label for="routineTask">Also create a task (optional)</label>
+        <input type="text" id="routineTask" placeholder="Leave empty to skip" autocomplete="off" />
+      </div>
+      <label class="routine-approval">
+        <input type="checkbox" id="routineApproval" />
+        <span>Require my approval before each run</span>
+      </label>
+      <p class="field-hint">Created as an automation rule (trigger: schedule). Runs appear under Automations with full history, retries, and approval records.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn-cancel" id="routineCancel">Cancel</button>
+        <button type="submit" class="btn-next" id="routineNext">Create routine</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- People (add people to a channel) -->
+<div class="modal-backdrop" id="peopleBackdrop" hidden>
+  <div class="modal-card people-card" role="dialog" aria-modal="true" aria-labelledby="peopleTitle">
+    <div class="modal-head">
+      <div class="modal-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#15181d" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="3.5"/><path d="M4 20c.8-3.2 3.2-5 6-5 1.2 0 2.3.3 3.2.9M18.5 13.5v7M15 17h7"/></svg>
+      </div>
+      <div class="modal-titles">
+        <h2 id="peopleTitle">People</h2>
+        <p id="peopleSubtitle">#general · new</p>
+      </div>
+      <button class="modal-close" id="peopleClose" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="field">
+      <label for="peopleSearch">Find a person</label>
+      <input type="search" id="peopleSearch" placeholder="Search people…" autocomplete="off" />
+    </div>
+    <div id="peopleList"></div>
+    <p class="people-hint">Invite people with a link. They join with the email address they sign in with.</p>
+    <div id="peopleInviteBox" hidden>
+      <div class="field" style="margin-bottom:10px">
+        <label for="peopleInviteEmail">Invite by email</label>
+        <input type="email" id="peopleInviteEmail" placeholder="name@example.com" autocomplete="off" />
+      </div>
+      <p class="field-hint" id="peopleInviteResult"></p>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn-next" id="peopleInviteBtn">Invite people</button>
+      <button type="button" class="btn-cancel" id="peopleDoneBtn">Done</button>
+    </div>
+  </div>
+</div>
+
+<script src="api.js?v=1797510000"></script>
+<script src="app.js?v=1797510000"></script>
+<script src="live.js?v=1797510000"></script>
+</body>
+</html>
