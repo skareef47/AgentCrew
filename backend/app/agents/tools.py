@@ -146,7 +146,143 @@ TOOL_SCHEMAS: dict[str, dict] = {
     },
 }
 
+# ---- Handoff: the agent itself decides to give the work to another agent ----
+TOOL_SCHEMAS["handoff"] = {
+    "type": "function",
+    "function": {
+        "name": "handoff",
+        "description": (
+            "Hand this work over to another agent in this workspace when it is better suited "
+            "to continue. The other agent runs next with your summary and can finish the job "
+            "or hand it to a third agent. Use it for a real transfer of responsibility, not to "
+            "ask a question."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "agent": {
+                    "type": "string",
+                    "description": "Target agent slug or name, exactly as listed in your handoff targets.",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Why this agent is the right one to continue (short).",
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "Everything the next agent needs: what is done, what is left, and the user's goal.",
+                },
+            },
+            "required": ["agent", "summary"],
+        },
+    },
+}
+
+# ---- Mail (Outlook via Microsoft Graph): the workspace's connected mailbox ----
+TOOL_SCHEMAS["mail_search"] = {
+    "type": "function",
+    "function": {
+        "name": "mail_search",
+        "description": "Search the workspace's connected Outlook mailbox (or list the newest mail when query is empty). Returns subject, sender, date and a preview.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search text, e.g. an address, subject words or a name. Empty = newest messages."},
+                "limit": {"type": "integer", "description": "Max messages (1-25, default 10)."},
+            },
+        },
+    },
+}
+TOOL_SCHEMAS["mail_read"] = {
+    "type": "function",
+    "function": {
+        "name": "mail_read",
+        "description": "Read one mailbox message in full (body, recipients) by the id mail_search returned.",
+        "parameters": {
+            "type": "object",
+            "properties": {"message_id": {"type": "string", "description": "Message id from mail_search."}},
+            "required": ["message_id"],
+        },
+    },
+}
+TOOL_SCHEMAS["mail_draft"] = {
+    "type": "function",
+    "function": {
+        "name": "mail_draft",
+        "description": "Create a draft email in the connected Outlook mailbox (does not send it). Use this to prepare mail the user can review.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "array", "items": {"type": "string"}, "description": "Recipient email addresses."},
+                "cc": {"type": "array", "items": {"type": "string"}, "description": "Optional cc addresses."},
+                "subject": {"type": "string"},
+                "body": {"type": "string", "description": "Plain-text body."},
+            },
+            "required": ["to", "subject", "body"],
+        },
+    },
+}
+TOOL_SCHEMAS["mail_send"] = {
+    "type": "function",
+    "function": {
+        "name": "mail_send",
+        "description": "Send an existing draft email. Only call this when the user explicitly asked to send, and only with a draft_id from mail_draft. Sending cannot be undone.",
+        "parameters": {
+            "type": "object",
+            "properties": {"draft_id": {"type": "string", "description": "Draft id returned by mail_draft."}},
+            "required": ["draft_id"],
+        },
+    },
+}
+
+# ---- Google Drive: the workspace's connected Drive ----
+TOOL_SCHEMAS["drive_search"] = {
+    "type": "function",
+    "function": {
+        "name": "drive_search",
+        "description": "Search the workspace's connected Google Drive by file name or content (or list recent files when query is empty).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Words to look for in names or content. Empty = recent files."},
+                "limit": {"type": "integer", "description": "Max files (1-25, default 10)."},
+            },
+        },
+    },
+}
+TOOL_SCHEMAS["drive_read"] = {
+    "type": "function",
+    "function": {
+        "name": "drive_read",
+        "description": "Read a Drive file's text (Docs/Sheets/Slides are exported as text; plain text/JSON/CSV are read directly).",
+        "parameters": {
+            "type": "object",
+            "properties": {"file_id": {"type": "string", "description": "File id from drive_search."}},
+            "required": ["file_id"],
+        },
+    },
+}
+TOOL_SCHEMAS["drive_create"] = {
+    "type": "function",
+    "function": {
+        "name": "drive_create",
+        "description": "Create a new text file in the connected Google Drive with the given name and content.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "File name, e.g. notes.md"},
+                "content": {"type": "string", "description": "Full file content."},
+                "mime_type": {"type": "string", "description": "Default text/plain; e.g. text/markdown, text/csv."},
+                "folder_id": {"type": "string", "description": "Optional Drive folder id."},
+            },
+            "required": ["name", "content"],
+        },
+    },
+}
+
 COMPUTER_TOOL_NAMES = ["browser_navigate", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_wait"]
+MAIL_TOOL_NAMES = ["mail_search", "mail_read", "mail_draft", "mail_send"]
+DRIVE_TOOL_NAMES = ["drive_search", "drive_read", "drive_create"]
 
 ALL_TOOL_NAMES = sorted(TOOL_SCHEMAS)
 
@@ -175,6 +311,12 @@ class ToolContext:
         self.workspace_id = workspace_id
         self.actor_id = actor_id  # the human who triggered the run
         self.agent_id = agent_id  # the agent executing (for its own computer)
+        # Filled by the handoff tool: the next agent to run, if this agent
+        # handed the work over. The engine reads it after the tool loop.
+        self.handoff: dict | None = None
+        # Sending mail is irreversible: the first mail_send call only asks,
+        # and the send happens when the model repeats it with confirmed=true.
+        self.mail_send_pending: dict | None = None
 
 
 async def execute_tool(ctx: ToolContext, name: str, arguments_json: str) -> str:
@@ -243,6 +385,170 @@ async def _create_task(ctx: ToolContext, args: dict) -> dict:
     ctx.db.add(task)
     await ctx.db.flush()
     return {"id": str(task.id), "title": task.title, "status": task.status.value}
+
+
+async def _handoff(ctx: ToolContext, args: dict) -> dict:
+    """Record a real handoff to another workspace agent.
+
+    The handler only validates and records the request; the engine starts the
+    next agent's run after this one finishes (see engine.execute_agent_run).
+    """
+    wanted = str(args.get("agent") or "").strip()
+    summary = str(args.get("summary") or "").strip()
+    if not wanted:
+        return {"error": "agent is required — use a slug or name from your handoff targets"}
+    if not summary:
+        return {"error": "summary is required — tell the next agent what is done and what is left"}
+
+    from app.models.agent import Agent
+
+    result = await ctx.db.execute(
+        select(Agent).where(
+            Agent.workspace_id == ctx.workspace_id,
+            Agent.deleted_at.is_(None),
+            Agent.is_active.is_(True),
+        )
+    )
+    agents = list(result.scalars().all())
+    needle = wanted.lower().lstrip("@")
+    target = next(
+        (a for a in agents if a.slug.lower() == needle or a.name.lower() == needle),
+        None,
+    )
+    if target is None:
+        options = ", ".join(sorted(f"{a.slug} ({a.name})" for a in agents)) or "(no other agents)"
+        return {"error": f"no agent matches '{wanted}' in this workspace. Available: {options}"}
+    if ctx.agent_id is not None and target.id == ctx.agent_id:
+        return {"error": "you cannot hand off to yourself — finish the work or name another agent"}
+
+    ctx.handoff = {
+        "target_agent_id": str(target.id),
+        "target_agent_name": target.name,
+        "reason": str(args.get("reason") or "").strip(),
+        "summary": summary,
+    }
+    return {
+        "status": "handed_off",
+        "to": f"{target.name} (@{target.slug})",
+        "note": "The next agent will continue from your summary. End your reply with a short note that you handed this to them.",
+    }
+
+
+async def _mail_search(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import mail
+
+    try:
+        messages = await mail.search_mail(
+            ctx.db, ctx.workspace_id, str(args.get("query") or ""), limit=args.get("limit") or 10
+        )
+    except mail.MailNotConnected as exc:
+        return {"error": str(exc)}
+    return {"count": len(messages), "messages": messages}
+
+
+async def _mail_read(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import mail
+
+    message_id = str(args.get("message_id") or "").strip()
+    if not message_id:
+        return {"error": "message_id is required (get it from mail_search)"}
+    try:
+        return await mail.read_mail(ctx.db, ctx.workspace_id, message_id)
+    except mail.MailNotConnected as exc:
+        return {"error": str(exc)}
+
+
+async def _mail_draft(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import mail
+
+    to = [str(a).strip() for a in (args.get("to") or []) if str(a).strip()]
+    subject = str(args.get("subject") or "").strip()
+    body = str(args.get("body") or "")
+    if not to or not subject or not body.strip():
+        return {"error": "to, subject and body are required"}
+    cc = [str(a).strip() for a in (args.get("cc") or []) if str(a).strip()]
+    try:
+        return await mail.create_draft(
+            ctx.db, ctx.workspace_id, to=to, subject=subject, body=body, cc=cc
+        )
+    except mail.MailNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+
+
+async def _mail_send(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import mail
+
+    draft_id = str(args.get("draft_id") or "").strip()
+    if not draft_id:
+        return {"error": "draft_id is required (create the draft with mail_draft first)"}
+    confirmed = bool(args.get("confirmed"))
+    if not confirmed:
+        # Ask once: the model shows this to the user and only repeats the
+        # call with confirmed=true after they agree.
+        ctx.mail_send_pending = {"draft_id": draft_id}
+        return {
+            "status": "confirmation_required",
+            "draft_id": draft_id,
+            "ask": "Sending this email cannot be undone. Ask the user to confirm, then call mail_send again with confirmed=true.",
+        }
+    try:
+        result = await mail.send_draft(ctx.db, ctx.workspace_id, draft_id)
+    except mail.MailNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    ctx.mail_send_pending = None
+    return result
+
+
+async def _drive_search(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import drive
+
+    try:
+        files = await drive.search_files(
+            ctx.db, ctx.workspace_id, str(args.get("query") or ""), limit=args.get("limit") or 10
+        )
+    except drive.DriveNotConnected as exc:
+        return {"error": str(exc)}
+    return {"count": len(files), "files": files}
+
+
+async def _drive_read(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import drive
+
+    file_id = str(args.get("file_id") or "").strip()
+    if not file_id:
+        return {"error": "file_id is required (get it from drive_search)"}
+    try:
+        return await drive.read_file(ctx.db, ctx.workspace_id, file_id)
+    except drive.DriveNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+
+
+async def _drive_create(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import drive
+
+    name = str(args.get("name") or "").strip()
+    content = str(args.get("content") or "")
+    if not name or not content.strip():
+        return {"error": "name and content are required"}
+    try:
+        return await drive.create_file(
+            ctx.db,
+            ctx.workspace_id,
+            name=name,
+            content=content,
+            mime_type=str(args.get("mime_type") or "text/plain"),
+            folder_id=str(args.get("folder_id") or ""),
+        )
+    except drive.DriveNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
 
 
 async def _update_task_status(ctx: ToolContext, args: dict) -> dict:
@@ -390,6 +696,14 @@ async def _browser_wait(ctx: ToolContext, args: dict) -> dict:
 
 
 _HANDLERS.update({
+    "handoff": _handoff,
+    "mail_search": _mail_search,
+    "mail_read": _mail_read,
+    "mail_draft": _mail_draft,
+    "mail_send": _mail_send,
+    "drive_search": _drive_search,
+    "drive_read": _drive_read,
+    "drive_create": _drive_create,
     "browser_navigate": _browser_navigate,
     "browser_read": _browser_read,
     "browser_click": _browser_click,

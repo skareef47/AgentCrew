@@ -14,7 +14,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.llm import ChatMessage, LLMError, LLMNotConfigured, get_llm_client
@@ -30,8 +30,14 @@ from app.models.workspace import User
 from app.websockets import presence
 from app.websockets.manager import manager as ws_manager
 
+# Kept in one place: swarm.py builds the synthesis prompt with it and the
+# file-intent check below reads only what comes BEFORE it (the user's real
+# request), so a stray word like "spreadsheet" in an agent's notes can never
+# decide which file type the team delivers.
+SWARM_SYNTHESIS_MARKER = "\n\nCombine the following agent results into one clear final answer:\n\n"
 
-async def _recent_history(db: AsyncSession, conversation_id: uuid.UUID, limit: int = 20) -> list[ChatMessage]:
+
+async def _recent_history(db: AsyncSession, conversation_id: uuid.UUID, limit: int = 10) -> list[ChatMessage]:
     result = await db.execute(
         select(Message)
         .where(
@@ -69,6 +75,21 @@ async def _linked_task_context(db: AsyncSession, linked_task_id: uuid.UUID | Non
     return f"Context — workspace task #{task.id}: \"{task.title}\" (status: {status}). {task.description}".strip()
 
 
+async def _integration_connected(db: AsyncSession, workspace_id: uuid.UUID, provider_slug: str) -> bool:
+    from app.models.integration import Integration, IntegrationStatus
+
+    found = (
+        await db.execute(
+            select(Integration.id).where(
+                Integration.workspace_id == workspace_id,
+                Integration.provider == provider_slug,
+                Integration.status == IntegrationStatus.CONNECTED,
+            )
+        )
+    ).first()
+    return found is not None
+
+
 async def _post_reply(
     db: AsyncSession, run: AgentRun, agent: Agent, text: str,
     attachments: list | None = None,
@@ -88,14 +109,113 @@ async def _post_reply(
     return message
 
 
+async def _start_handoff_run(
+    db: AsyncSession, run: AgentRun, from_agent: Agent, handoff: dict
+) -> AgentRun | None:
+    """Create the next agent's REAL run for a requested handoff.
+
+    One agent handing work to another is a transfer of responsibility, so the
+    target agent executes itself (its own model, prompt and tools) on the
+    summary the first agent wrote. Chain depth is capped by
+    settings.handoff_max_depth so two agents cannot ping-pong forever.
+    """
+    settings = get_settings()
+    # Chain depth = how many handoff runs already happened in this
+    # conversation from the same trigger. Real handoff runs are counted, so
+    # two agents cannot ping-pong forever.
+    depth = 0
+    if run.conversation_id is not None:
+        depth = int(
+            (
+                await db.execute(
+                    select(func.count(AgentRun.id)).where(
+                        AgentRun.conversation_id == run.conversation_id,
+                        AgentRun.kind == "handoff",
+                        AgentRun.created_at >= (run.created_at or utcnow()),
+                        AgentRun.id != run.id,
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+    if depth >= settings.handoff_max_depth:
+        return None
+
+    target = (
+        await db.execute(
+            select(Agent).where(
+                Agent.id == uuid.UUID(str(handoff["target_agent_id"])),
+                Agent.workspace_id == run.workspace_id,
+                Agent.deleted_at.is_(None),
+                Agent.is_active.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if target is None:
+        return None
+
+    parts = []
+    if handoff.get("reason"):
+        parts.append(f"Handed off from {from_agent.name} because: {handoff['reason']}")
+    else:
+        parts.append(f"Handed off from {from_agent.name}.")
+    parts.append("Summary from " + from_agent.name + ":\n" + handoff["summary"])
+    next_run = AgentRun(
+        workspace_id=run.workspace_id,
+        agent_id=target.id,
+        kind="handoff",
+        conversation_id=run.conversation_id,
+        post_reply=run.post_reply,
+        created_by_id=run.created_by_id,
+        prompt="\n\n".join(parts),
+    )
+    db.add(next_run)
+    await db.commit()
+    await _broadcast_handoff(run, from_agent, target, handoff)
+    from app.workers.dispatcher import enqueue_agent_run
+
+    await enqueue_agent_run(next_run.id)
+    return next_run
+
+
+async def _broadcast_handoff(
+    run: AgentRun, from_agent: Agent, target: Agent, handoff: dict
+) -> None:
+    if run.conversation_id is None:
+        return
+    event = {
+        "type": "agent_handoff",
+        "from_run_id": str(run.id),
+        "from_agent_id": str(from_agent.id),
+        "from_agent_name": from_agent.name,
+        "from_agent_color": from_agent.profile_color or "#7c5cff",
+        "to_agent_id": str(target.id),
+        "to_agent_name": target.name,
+        "to_agent_color": target.profile_color or "#7c5cff",
+        "reason": handoff.get("reason") or "",
+        "summary": (handoff.get("summary") or "")[:500],
+        "conversation_id": str(run.conversation_id),
+        "at": utcnow().isoformat(),
+    }
+    await ws_manager.broadcast_conversation(run.workspace_id, run.conversation_id, event)
+    await presence.publish_event(str(run.workspace_id), event)
+
+
 async def _broadcast_run(db: AsyncSession, run: AgentRun, message: Message | None) -> None:
     if run.conversation_id is None:
         return
+    agent_row = (
+        await db.execute(select(Agent).where(Agent.id == run.agent_id))
+    ).scalar_one_or_none()
     event: dict = {
         "type": "agent_run",
         "action": run.status.value,
         "run_id": str(run.id),
         "agent_id": str(run.agent_id),
+        "agent_name": agent_row.name if agent_row else None,
+        "agent_color": (agent_row.profile_color if agent_row else None) or "#7c5cff",
+        "kind": run.kind,
+        "swarm_run_id": str(run.swarm_run_id) if run.swarm_run_id else None,
         "workspace_id": str(run.workspace_id),
         "conversation_id": str(run.conversation_id),
         "prompt": (run.prompt or "")[:500],
@@ -172,14 +292,76 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     # honest error when the agent has no running computer), merged with the
     # agent's own enabled tools.
     agent_tool_names = [n for n in (agent.tools or []) if n in set(ALL_TOOL_NAMES)]
-    from app.agents.tools import COMPUTER_TOOL_NAMES as _COMPUTER_TOOLS
+    from app.agents.tools import (
+        COMPUTER_TOOL_NAMES as _COMPUTER_TOOLS,
+        DRIVE_TOOL_NAMES,
+        MAIL_TOOL_NAMES,
+    )
     offered_tools = list(dict.fromkeys(agent_tool_names + _COMPUTER_TOOLS))
+    # Handoff is available to every agent in a conversation: it can pass the
+    # work to another agent in the same workspace, which then really runs.
+    handoff_catalog = ""
+    if run.conversation_id is not None:
+        other_agents = [
+            a
+            for a in (
+                await db.execute(
+                    select(Agent).where(
+                        Agent.workspace_id == run.workspace_id,
+                        Agent.deleted_at.is_(None),
+                        Agent.is_active.is_(True),
+                        Agent.id != agent.id,
+                    )
+                )
+            ).scalars().all()
+        ]
+        if other_agents:
+            offered_tools.append("handoff")
+            handoff_catalog = "\n".join(
+                f"- @{a.slug} ({a.name}): {a.description}"
+                for a in sorted(other_agents, key=lambda x: x.slug)
+            )
     tools = tool_schemas_for(offered_tools)
     allowed_tools = set(offered_tools)
     tools_used: list[str] = []
     run_ctx = {"screenshots": []}
 
     system_prompt = agent.system_prompt or f"You are {agent.name}, a helpful AI agent in a workspace chat."
+    # Mail tools appear only when the workspace really has a connected
+    # Outlook account, so the agent never promises mail access it lacks.
+    if await _integration_connected(db, run.workspace_id, "outlook"):
+        for name in MAIL_TOOL_NAMES:
+            if name not in allowed_tools:
+                offered_tools.append(name)
+                allowed_tools.add(name)
+        tools = tool_schemas_for(offered_tools)
+        system_prompt += (
+            "\n\nYou can use the workspace's connected Outlook mailbox: mail_search(query, limit), "
+            "mail_read(message_id), mail_draft(to, subject, body, cc) and mail_send(draft_id). "
+            "Search/read to gather context; create a draft for anything you want to send. "
+            "NEVER send without the user's explicit request: mail_send first returns a "
+            "confirmation request, so show the draft to the user and repeat the call with "
+            "confirmed=true only after they agree.\n"
+        )
+    if await _integration_connected(db, run.workspace_id, "google_drive"):
+        for name in DRIVE_TOOL_NAMES:
+            if name not in allowed_tools:
+                offered_tools.append(name)
+                allowed_tools.add(name)
+        tools = tool_schemas_for(offered_tools)
+        system_prompt += (
+            "\n\nYou can use the workspace's connected Google Drive: drive_search(query, limit), "
+            "drive_read(file_id) and drive_create(name, content, mime_type, folder_id). "
+            "Search/read to gather real document context; create a file when the user wants "
+            "something saved in their Drive. Never claim a file exists unless a tool returned it.\n"
+        )
+    if handoff_catalog:
+        system_prompt += (
+            "\n\nYou can HAND OFF the work to another agent with the handoff tool when "
+            "they are better suited to continue. Your handoff targets:\n" + handoff_catalog +
+            "\nHand off only for a real transfer of responsibility (include a full summary "
+            "of what is done and what is left); otherwise just do the work yourself.\n"
+        )
     # Computer capability: every agent may drive its own cloud browser; the
     # backend auto-starts it on first browser-tool use (workspace policy
     # permitting) and stops it when the run ends.
@@ -208,11 +390,15 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
         "reply directly. Use your browser only for genuine web tasks (open/search/read "
         "a page, screenshot a website)."
     )
+    # File-format instructions follow the USER's request only: on a team
+    # synthesis run the prompt also holds the agents' notes, and a stray
+    # "spreadsheet" in them must not switch the deliverable's format.
+    _request_text = (run.prompt or "").split(SWARM_SYNTHESIS_MARKER, 1)[0]
     # Spreadsheet requests: instruct the model to emit the data as a markdown
     # table (or fenced CSV) so the backend can convert it into a real .xlsx
     # attachment. Applied only when the user actually asked for one.
-    if run.prompt and spreadsheet.user_wants_excel(run.prompt):
-        if spreadsheet.wants_blank_sheet(run.prompt):
+    if _request_text and spreadsheet.user_wants_excel(_request_text):
+        if spreadsheet.wants_blank_sheet(_request_text):
             system_prompt += (
                 "\n\nThe user just wants a BLANK Excel sheet opened for them — no data, "
                 "no rows, no example/demo/sample content. Do NOT invent any products, "
@@ -231,7 +417,7 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     # Presentation requests: instruct the model to emit one slide-spec JSON
     # block so the backend can build a real, themed .pptx. The model picks
     # the theme that fits the topic; a user-named theme in the prompt wins.
-    if run.prompt and presentation.user_wants_presentation(run.prompt):
+    if _request_text and presentation.user_wants_presentation(_request_text):
         system_prompt += (
             "\n\nThe user wants a PowerPoint presentation. Reply with a SHORT sentence, then "
             "ONE fenced ```json block describing the deck, then nothing else. The backend "
@@ -258,7 +444,7 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     # sentence + ONE fenced JSON spec; the matching backend builder turns it
     # into a real downloadable file (svg/docx/xlsx workbook) attached to the
     # reply. Exactly one converter runs per prompt (most specific intent).
-    _output_intent = outputs.detect_intent(run.prompt or "") if run.prompt else None
+    _output_intent = outputs.detect_intent(_request_text) if _request_text else None
     if _output_intent == "flowchart":
         system_prompt += (
             "\n\nThe user wants a FLOWCHART. Reply with a SHORT sentence, then ONE fenced ```json "
@@ -366,7 +552,10 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
         )
     task_context = await _linked_task_context(db, run.linked_task_id)
     messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
-    if run.conversation_id is not None:
+    # Swarm runs already carry what they need in their prompt (the goal, the
+    # step, earlier step results), so loading the conversation again would only
+    # make each call slower. Ordinary runs still get the history.
+    if run.conversation_id is not None and run.kind not in ("swarm_synthesis", "swarm_step"):
         messages.extend(await _recent_history(db, run.conversation_id))
     if task_context:
         messages.append(ChatMessage(role="system", content=task_context))
@@ -417,6 +606,8 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
                 tool_result = await execute_tool(ctx, name, tool_call.get("arguments", "{}"))
                 for _png, _page_url in getattr(ctx, "pending_screenshots", []) or []:
                     run_ctx["screenshots"].append((_png, _page_url))
+                if getattr(ctx, "handoff", None):
+                    run_ctx["handoff"] = ctx.handoff
                 messages.append(
                     ChatMessage(role="tool", content=tool_result, tool_call_id=tool_call.get("id"))
                 )
@@ -463,20 +654,27 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
 
     message = None
     attachments: list = []
-    if run.status == AgentRunStatus.SUCCEEDED:
+    # Team steps are working notes fed to the next agent, not user-facing
+    # replies — the synthesis run builds the one deliverable file, so a step
+    # must not generate its own orphaned copy.
+    _deliver_files = run.kind != "swarm_step"
+    # For a synthesis run, only the user's original request (before the marker)
+    # decides which file type the team delivers.
+    _intent_text = (run.prompt or "").split(SWARM_SYNTHESIS_MARKER, 1)[0]
+    if run.status == AgentRunStatus.SUCCEEDED and _deliver_files:
         reply_text = run.result or ""
-        if run.prompt and spreadsheet.user_wants_excel(run.prompt):
+        if _intent_text and spreadsheet.user_wants_excel(_intent_text):
             try:
                 reply_text, excel_attachments = spreadsheet.maybe_attach_spreadsheet(
-                    run.workspace_id, run.prompt, reply_text
+                    run.workspace_id, _intent_text, reply_text
                 )
                 attachments.extend(excel_attachments)
             except Exception:
                 pass  # fall back to plain text reply, never crash the run
-        if run.prompt and presentation.user_wants_presentation(run.prompt):
+        if _intent_text and presentation.user_wants_presentation(_intent_text):
             try:
                 reply_text, ppt_attachments = presentation.maybe_attach_presentation(
-                    run.workspace_id, run.prompt, reply_text
+                    run.workspace_id, _intent_text, reply_text
                 )
                 attachments.extend(ppt_attachments)
             except Exception:
@@ -484,7 +682,7 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
         # Diagram / document / board outputs (flowchart, wireframe, schema,
         # project brief, document, brainstorm, retro, project plan). One
         # converter per prompt — the most specific detected intent.
-        _intent = outputs.detect_intent(run.prompt or "") if run.prompt else None
+        _intent = outputs.detect_intent(_intent_text) if _intent_text else None
         if _intent and not attachments:
             _converters = {
                 "flowchart": diagrams.maybe_attach_flowchart,
@@ -500,7 +698,7 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
             if _fn is not None:
                 try:
                     reply_text, extra_attachments = _fn(
-                        run.workspace_id, run.prompt, reply_text
+                        run.workspace_id, _intent_text, reply_text
                     )
                     attachments.extend(extra_attachments)
                 except Exception:
@@ -520,6 +718,12 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     await db.commit()
     await db.refresh(run)
     await _broadcast_run(db, run, message)
+
+    # A handoff the agent requested: start the next agent's real run now that
+    # this one is finished. Depth is bounded so agents cannot hand off forever.
+    handoff = run_ctx.get("handoff") if isinstance(run_ctx, dict) else None
+    if handoff and run.status == AgentRunStatus.SUCCEEDED:
+        await _start_handoff_run(db, run, agent, handoff)
 
     # Phase 9: publish the terminal run event. Created-by may be an automation
     # system user, in which case the chain depth is 1 so loops are countable.

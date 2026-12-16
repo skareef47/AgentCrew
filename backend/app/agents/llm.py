@@ -8,6 +8,7 @@ at this boundary so the real orchestration pipeline runs end-to-end.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 
@@ -101,15 +102,23 @@ class OpenAICompatibleClient:
             headers["Authorization"] = f"Bearer {cfg.api_key}"
         url = f"{cfg.base_url}/chat/completions"
         started = time.monotonic()
-        try:
-            async with httpx.AsyncClient(timeout=cfg.timeout) as client:
-                response = await client.post(url, json=payload, headers=headers)
-                response.raise_for_status()
-                data = response.json()
-        except httpx.HTTPStatusError as exc:
-            raise LLMError(f"LLM provider HTTP {exc.response.status_code}: {exc.response.text[:500]}") from exc
-        except httpx.HTTPError as exc:
-            raise LLMError(f"LLM provider unreachable at {url}: {exc}") from exc
+        # The gateway occasionally resets a connection mid-run (RemoteProtocol
+        # error, read timeout). Those are transient: retry a couple of times
+        # before failing honestly. HTTP status errors are NOT retried here.
+        attempts = 3
+        for attempt in range(1, attempts + 1):
+            try:
+                async with httpx.AsyncClient(timeout=cfg.timeout) as client:
+                    response = await client.post(url, json=payload, headers=headers)
+                    response.raise_for_status()
+                    data = response.json()
+                break
+            except httpx.HTTPStatusError as exc:
+                raise LLMError(f"LLM provider HTTP {exc.response.status_code}: {exc.response.text[:500]}") from exc
+            except httpx.HTTPError as exc:
+                if attempt == attempts:
+                    raise LLMError(f"LLM provider unreachable at {url}: {exc}") from exc
+                await asyncio.sleep(2 * attempt)
         latency_ms = int((time.monotonic() - started) * 1000)
         try:
             choice = data["choices"][0]

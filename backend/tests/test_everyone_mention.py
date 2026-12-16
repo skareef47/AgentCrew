@@ -1,9 +1,10 @@
 """@everyone mentions: one tag wakes every agent (or notifies people).
 
 Scope comes from the composer ("Who is @everyone for?"): people / agents /
-both. The backend expands it: agents-scope runs every linked agent (and
-auto-links unlinked ones via the mention path); people-scope notifies all
-other conversation members and never wakes agents.
+both. The backend expands it: agents-scope with 2+ agents means TEAM MODE
+(one swarm where the agents work together in turns), a single agent just
+runs alone, and people-scope notifies all other conversation members and
+never wakes agents.
 """
 import asyncio
 import uuid
@@ -18,6 +19,14 @@ from app.models.communication import ConversationMember
 from app.models.workspace import User, WorkspaceMember, WorkspaceRole
 
 from tests.test_agents import make_agent, make_channel, make_workspace, result
+
+
+@pytest.fixture(autouse=True)
+def _clear_fake():
+    # Drop the injected fake client after each test so it cannot leak into
+    # other test modules and make an "unconfigured" test look configured.
+    yield
+    set_fake_llm_client(None)
 
 
 async def _wait_runs(client, ws_id, count, timeout=15.0):
@@ -36,22 +45,47 @@ async def _wait_runs(client, ws_id, count, timeout=15.0):
 
 
 @pytest.mark.asyncio
-async def test_everyone_both_wakes_all_agents(client):
+async def test_everyone_with_two_agents_starts_team_mode(client):
+    """@everyone with 2+ agents is team mode: ONE swarm, agents in turns."""
+    import json as _json
+
     ws = await make_workspace(client)
-    a1 = await make_agent(client, ws["id"], name="Alpha")
-    a2 = await make_agent(client, ws["id"], name="Beta")
+    a1 = await make_agent(client, ws["id"], name="Alpha", description="Outlines.")
+    a2 = await make_agent(client, ws["id"], name="Beta", description="Writes.")
     channel = await make_channel(client, ws["id"])
 
-    set_fake_llm_client(FakeLLMClient([result("Alpha here."), result("Beta here.")]))
+    plan = _json.dumps(
+        {
+            "steps": [
+                {"agent_slug": "alpha", "title": "Outline", "instructions": "Make the outline."},
+                {"agent_slug": "beta", "title": "Write", "instructions": "Write it fully."},
+            ]
+        }
+    )
+    set_fake_llm_client(FakeLLMClient([result(plan), result("OUTLINE"), result("DRAFT"), result("FINAL")]))
     r = await client.post(
         f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages",
         json={"body": "@everyone status update please", "everyone_scope": "both"},
     )
     assert r.status_code == 201, r.text
 
-    runs = await _wait_runs(client, ws["id"], 2)
-    assert {r["agent_id"] for r in runs} == {a1["id"], a2["id"]}
-    assert all(r["status"] == "succeeded" for r in runs)
+    deadline = asyncio.get_event_loop().time() + 15.0
+    swarm = None
+    while asyncio.get_event_loop().time() < deadline:
+        listing = await client.get(f"/api/v1/workspaces/{ws['id']}/swarms")
+        items = listing.json()
+        if items and items[0]["status"] in ("succeeded", "failed"):
+            swarm = items[0]
+            break
+        await asyncio.sleep(0.1)
+    assert swarm is not None and swarm["status"] == "succeeded", swarm
+    assert {t["agent_id"] for t in swarm["tasks"]} == {a1["id"], a2["id"]}
+    assert all(t["status"] == "succeeded" for t in swarm["tasks"])
+
+    # No separate per-agent direct runs: the team worked together instead.
+    runs = await client.get(f"/api/v1/workspaces/{ws['id']}/agent-runs?limit=20")
+    kinds = {i["kind"] for i in runs.json()}
+    assert kinds == {"swarm_step", "swarm_synthesis"}
 
     # The message itself carries mentions for the other members (the author
     # is the only other member here but must be excluded).

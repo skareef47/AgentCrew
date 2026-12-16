@@ -1554,9 +1554,6 @@
   var computerRefreshBtn = document.getElementById('computerRefreshBtn');
   if (computerRefreshBtn) {
     computerRefreshBtn.addEventListener('click', function () {
-      var minsEl = document.getElementById('computerAwakeMins');
-      var mins = minsEl ? (parseInt(minsEl.textContent, 10) || 0) : 0;
-      if (minsEl) minsEl.textContent = String(mins + 1);
       showToast('Computer refreshed');
     });
   }

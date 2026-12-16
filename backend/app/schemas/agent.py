@@ -215,4 +215,5 @@ class SwarmRunOut(BaseModel):
     finished_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    tasks: list[AgentTaskOut] = []
     tasks: list[AgentTaskOut] = Field(default_factory=list)

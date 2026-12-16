@@ -61,7 +61,10 @@ class Settings(BaseSettings):
     # either way, so queued work is never lost.
     agent_execution_mode: str = "inline"
     agent_max_tool_rounds: int = 12  # computer driving needs several steps
-    swarm_max_steps: int = 8
+    swarm_max_steps: int = 4
+    # Handoff: how many agent-to-agent transfers one conversation may chain
+    # before it stops, so two agents cannot pass work back and forth forever.
+    handoff_max_depth: int = 3
 
     storage_backend: str = "local"
     storage_local_dir: str = "./storage_files"
@@ -120,6 +123,8 @@ class Settings(BaseSettings):
     github_client_secret: str = ""
     microsoft_client_id: str = ""
     microsoft_client_secret: str = ""
+    # Entra tenant id (not a secret). Empty/"common" = multi-tenant sign-in.
+    microsoft_tenant_id: str = ""
     notion_client_id: str = ""
     notion_client_secret: str = ""
     atlassian_client_id: str = ""

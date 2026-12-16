@@ -47,6 +47,17 @@ class Provider:
     api_key_label: str = "API token"
     # Scope of the verification call, for honest diagnostics.
     probe_description: str = ""
+    # Optional override for the OAuth endpoints (e.g. a vendor tenant).
+    authorize_url_override: str = ""
+    token_url_override: str = ""
+
+    @property
+    def effective_authorize_url(self) -> str:
+        return self.authorize_url_override or self.authorize_url
+
+    @property
+    def effective_token_url(self) -> str:
+        return self.token_url_override or self.token_url
 
 
 # Vendor credential groups -> environment variable names.
@@ -65,6 +76,19 @@ CREDENTIAL_ENV: dict[str, tuple[str, str]] = {
 
 
 PROVIDERS: dict[str, Provider] = {}
+
+
+def _tenant_urls(settings) -> tuple[str, str]:
+    """Microsoft endpoints for the configured tenant, else the common one.
+
+    A single-tenant app must send users to its own tenant id or the sign-in
+    rejects them; the tenant is an id, not a secret.
+    """
+    tenant = (getattr(settings, "microsoft_tenant_id", "") or "").strip() or "common"
+    return (
+        f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize",
+        f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
+    )
 
 
 def _register(provider: Provider) -> Provider:
@@ -94,8 +118,15 @@ _register(Provider(
 
 _register(Provider(
     slug="google_drive", name="Google Drive", category="files",
-    description="Index shared documents from Drive into the Company Brain.",
-    scopes=("https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/userinfo.email"),
+    description="Index and read shared documents; agents can search, read text files and create files.",
+    # drive.readonly alone cannot upload. drive.file is the narrow write scope:
+    # it only touches files this app itself created, so agents cannot modify
+    # the account's other documents.
+    scopes=(
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive.file",
+        "https://www.googleapis.com/auth/userinfo.email",
+    ),
     probe_description="Google userinfo + Drive about",
     **GOOGLE,
 ))
@@ -110,11 +141,15 @@ _register(Provider(
 
 # ---------------- Microsoft (Outlook / Teams) ----------------
 
+_MICROSOFT_AUTH, _MICROSOFT_TOKEN = _tenant_urls(get_settings())
+
 MICROSOFT = dict(
     credentials_key="microsoft",
     auth_kind=IntegrationAuthKind.OAUTH2,
     authorize_url="https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
     token_url="https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    authorize_url_override=_MICROSOFT_AUTH,
+    token_url_override=_MICROSOFT_TOKEN,
     scope_separator=" ",
     docs_url="https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow",
     authorize_params={"response_mode": "query"},
@@ -122,8 +157,13 @@ MICROSOFT = dict(
 
 _register(Provider(
     slug="outlook", name="Outlook", category="email",
-    description="Read Microsoft 365 mail and calendar.",
-    scopes=("offline_access", "User.Read", "Mail.Read", "Calendars.Read"),
+    description="Read, search, draft and send Microsoft 365 mail; read calendar.",
+    # Mail.ReadWrite lets agents create/update drafts, Mail.Send sends them.
+    # Sending is never automatic: the mail tool asks for confirmation first.
+    scopes=(
+        "offline_access", "User.Read",
+        "Mail.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.Read",
+    ),
     probe_description="Microsoft Graph /me",
     **MICROSOFT,
 ))

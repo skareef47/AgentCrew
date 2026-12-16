@@ -9,6 +9,7 @@ to the dispatcher (inline asyncio task in dev/tests, ARQ job in prod).
 """
 from __future__ import annotations
 
+import re
 import uuid
 
 from sqlalchemy import func, select
@@ -77,6 +78,33 @@ async def _unique_agent_slug(db: AsyncSession, workspace_id: uuid.UUID, base: st
 
 # ---------------- Agents ----------------
 
+# Distinct cursor/avatar colours so every agent on the board is recognizable
+# at a glance. New agents get the first colour nobody in the workspace uses.
+AGENT_COLOR_PALETTE = [
+    "#e8930c",  # amber
+    "#7c5cff",  # violet
+    "#22a56b",  # green
+    "#2f6fed",  # blue
+    "#d64545",  # red
+    "#0e9aa7",  # teal
+    "#c247a5",  # magenta
+    "#8a6d1f",  # olive
+]
+DEFAULT_AGENT_COLOR = "#7c5cff"
+
+
+async def _next_agent_color(db: AsyncSession, workspace_id: uuid.UUID) -> str:
+    result = await db.execute(
+        select(Agent.profile_color).where(
+            Agent.workspace_id == workspace_id, Agent.deleted_at.is_(None)
+        )
+    )
+    used = {c for c in result.scalars().all() if c}
+    for color in AGENT_COLOR_PALETTE:
+        if color not in used:
+            return color
+    return AGENT_COLOR_PALETTE[len(used) % len(AGENT_COLOR_PALETTE)]
+
 
 async def create_agent(db: AsyncSession, workspace_id: uuid.UUID, user: User, payload: AgentCreate) -> Agent:
     """Manager only. Provisions the agent's system user."""
@@ -99,7 +127,11 @@ async def create_agent(db: AsyncSession, workspace_id: uuid.UUID, user: User, pa
         description=payload.description,
         system_prompt=payload.system_prompt,
         character=payload.character,
-        profile_color=payload.profile_color,
+        profile_color=(
+            payload.profile_color
+            if payload.profile_color and payload.profile_color != DEFAULT_AGENT_COLOR
+            else await _next_agent_color(db, workspace_id)
+        ),
         provider=payload.provider,
         model=payload.model,
         temperature=payload.temperature,
@@ -419,6 +451,11 @@ async def route_human_message(
     tagging must just work. Linking still controls 'always' behaviour and
     the members-dialog checkmarks. The mentioned agent is auto-linked
     (enabled, mention mode) so the directory stays truthful.
+
+    "@everyone" IS team mode: instead of every agent answering separately,
+    one SwarmRun is created where the agents work together in turns on one
+    shared artifact (planned steps, each output fed to the next agent, then
+    one synthesis reply). Tagging a single agent still runs that agent alone.
     """
     agents = await route_message(db, workspace_id, conversation_id, body)
     selected_ids = {a.id for a in agents}
@@ -431,6 +468,22 @@ async def route_human_message(
         if link is not None and link.enabled:
             agents.append(agent)
             selected_ids.add(agent.id)
+    if re.search(r"@everyone\b", body, re.I) and len(agents) >= 2:
+        swarm = SwarmRun(
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            goal=body,
+            strategy="team",
+            status=SwarmRunStatus.QUEUED,
+            agent_ids=[str(a.id) for a in agents],
+            created_by_id=actor_id,
+        )
+        db.add(swarm)
+        await db.flush()
+        await record_activity(db, workspace_id, actor_id, "swarm.created", "swarm_run", swarm.id)
+        await db.commit()
+        await enqueue_swarm_run(swarm.id)
+        return []
     runs: list[AgentRun] = []
     for agent in agents:
         run = AgentRun(

@@ -92,7 +92,7 @@ def authorization_url(
         params.setdefault(key, value)
     for key, value in (extra_params or {}).items():
         params[key] = value
-    return f"{provider.authorize_url}?{urlencode(params)}"
+    return f"{provider.effective_authorize_url}?{urlencode(params)}"
 
 
 def _token_payload_error(provider: Provider, status: int, data: dict) -> OAuthError:
@@ -156,7 +156,7 @@ async def exchange_code(
     timeout = get_settings().integration_oauth_timeout_seconds
     async with httpx.AsyncClient(timeout=timeout, transport=_oauth_transport) as client:
         try:
-            response = await client.post(provider.token_url, data=form, headers=headers)
+            response = await client.post(provider.effective_token_url, data=form, headers=headers)
         except httpx.HTTPError as exc:
             raise OAuthError(f"Could not reach {provider.name} token endpoint: {exc}") from exc
     try:
@@ -205,7 +205,7 @@ async def refresh_access_token(provider: Provider, refresh_token: str) -> TokenS
     timeout = get_settings().integration_oauth_timeout_seconds
     async with httpx.AsyncClient(timeout=timeout, transport=_oauth_transport) as client:
         try:
-            response = await client.post(provider.token_url, data=form, headers=headers)
+            response = await client.post(provider.effective_token_url, data=form, headers=headers)
         except httpx.HTTPError as exc:
             raise OAuthError(f"Could not reach {provider.name} token endpoint: {exc}") from exc
     try:

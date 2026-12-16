@@ -25,6 +25,7 @@
     agentBySystemUser: {},  // system_user_id -> agent
     messages: [],           // MessageOut[]
     agentRuns: {},           // run_id -> { agent_id, status } (active thinking rows)
+    swarms: {},              // swarm_run_id -> { goal, agentIds, steps, activities, status }
     ws: null,
     wsRetry: 0,
   };
@@ -1392,7 +1393,12 @@
     return (state.agents || []).filter(function (a) { return String(a.id) === String(id); })[0] || null;
   }
 
-  var workBoard = { runId: null, agentId: null, steps: [], started_at: 0, finished: null, computerUrl: null, computerAgentId: null };
+  var workBoard = { runId: null, agentId: null, steps: [], started_at: 0, finished: null, computerUrl: null, computerAgentId: null, swarmId: null, team: null };
+
+  function agentColor(id) {
+    var agent = agentById(id);
+    return (agent && agent.profile_color) || '#7c5cff';
+  }
 
   function toolStepLabel(tool) {
     var map = {
@@ -1411,7 +1417,7 @@
 
   function thinkingRow(runId, info) {
     var agent = agentById(info.agent_id);
-    var name = agent ? agent.name : 'Agent';
+    var name = info.team ? 'Team' : (agent ? agent.name : 'Agent');
     var row = document.createElement('div');
     row.className = 'msg-row agent-thinking';
     row.dataset.runId = runId;
@@ -1419,8 +1425,13 @@
 
     var avatar = document.createElement('div');
     avatar.className = 'user-avatar';
-    avatar.textContent = initials(name);
-    if (agent) avatar.style.background = (agent.profile_color || '#7c5cff') + '33';
+    if (info.team) {
+      avatar.textContent = 'T';
+      avatar.style.background = '#e8930c33';
+    } else {
+      avatar.textContent = initials(name);
+      if (agent) avatar.style.background = (agent.profile_color || '#7c5cff') + '33';
+    }
     row.appendChild(avatar);
 
     var card = document.createElement('div');
@@ -1456,7 +1467,14 @@
     task.appendChild(taskText);
     var suffix = document.createElement('span');
     suffix.className = 'working-task-suffix';
-    suffix.textContent = info.status === 'queued' ? ' · Queued…' : ' · Thinking.';
+    if (info.team) {
+      var last = (info.steps || []).slice(-1)[0];
+      suffix.textContent = last && last.agentName
+        ? ' · ' + last.agentName + ' is doing "' + last.label + '"'
+        : ' · Planning how to split the work…';
+    } else {
+      suffix.textContent = info.status === 'queued' ? ' · Queued…' : ' · Thinking.';
+    }
     task.appendChild(suffix);
     var dots = document.createElement('span');
     dots.className = 'thinking-dots';
@@ -1519,9 +1537,14 @@
     });
   }
 
-  function recordWorkStep(runId, tool, when) {
+  function recordWorkStep(runId, tool, when, who) {
     var info = state.agentRuns[runId];
     var step = { tool: tool, label: toolStepLabel(tool), at: when || new Date().toISOString() };
+    if (who && who.agentId) {
+      step.agentId = who.agentId;
+      step.agentName = who.agentName || (agentById(who.agentId) || {}).name || '';
+      step.color = who.color || agentColor(who.agentId);
+    }
     if (workBoard.runId && String(workBoard.runId) === String(runId)) {
       workBoard.steps.push(step);
       renderWorkBoard(false);
@@ -1531,6 +1554,40 @@
     if (info) {
       if (!info.steps) info.steps = [];
       info.steps.push(step);
+    }
+  }
+
+  // A team step is a step done by ONE agent in the swarm: the board shows
+  // that agent's name in its colour (the "named cursor" moving down the list).
+  function recordTeamStep(swarmId, data) {
+    var swarm = state.swarms[swarmId];
+    if (!swarm) return;
+    var agentId = data.agent_id;
+    var entry = {
+      tool: 'team_step',
+      label: data.title || 'Working on its part',
+      agentId: agentId,
+      agentName: data.agent_name || (agentById(agentId) || {}).name || '',
+      color: data.agent_color || agentColor(agentId),
+      at: data.at || new Date().toISOString(),
+      taskId: data.task_id,
+      runId: data.run_id,
+    };
+    swarm.steps.push(entry);
+    // The swarm's thinking row carries the step so the chat row can say
+    // who is doing what right now.
+    if (swarm.rowId) {
+      var info = state.agentRuns[swarm.rowId];
+      if (info) {
+        info.steps = swarm.steps.slice();
+        info.agent_id = agentId;
+        renderThinkingRows();
+      }
+      if (workBoard.runId && String(workBoard.runId) === String(swarm.rowId)) {
+        workBoard.steps = swarm.steps.slice();
+        workBoard.agentId = agentId;
+        renderWorkBoard(false);
+      }
     }
   }
 
@@ -1545,12 +1602,14 @@
     workBoard.steps = (info.steps || []).slice();
     workBoard.computerUrl = null;
     workBoard.computerAgentId = null;
+    workBoard.swarmId = info.swarm_run_id || null;
+    workBoard.team = info.team || null;
     // Same single right panel as the file preview: board replaces file.
     openPreview.att = null;
     refreshAttachmentButtons();
     showSidePane('board');
     var nameEl = $('workBoardName');
-    if (nameEl) nameEl.textContent = agent ? agent.name : 'Agent';
+    if (nameEl) nameEl.textContent = info.team ? 'Team' : (agent ? agent.name : 'Agent');
     renderWorkBoard(false);
     maybeLoadWorkBoardScreen(workBoard.agentId);
   }
@@ -1577,20 +1636,47 @@
         sub.className = 'work-board-sub';
       }
     }
-    if (dot) dot.className = 'work-board-dot' + (workBoard.finished ? ' ' + workBoard.finished.cls : '');
+    if (dot) {
+      dot.className = 'work-board-dot' + (workBoard.finished ? ' ' + workBoard.finished.cls : '');
+      dot.style.background = workBoard.team ? '' : (agent ? agentColor(agent.id) : '');
+    }
+    renderWorkTeam();
     var taskEl = $('workBoardTask');
     if (taskEl) taskEl.textContent = cleanTaskText(info.prompt || workBoard.prompt || '');
     var stepsEl = $('workBoardSteps');
     if (stepsEl) {
       stepsEl.innerHTML = '';
       workBoard.steps.forEach(function (s, i) {
+        var isCurrent = i === workBoard.steps.length - 1 && !workBoard.finished;
         var row = document.createElement('div');
-        row.className = 'work-step' + (String(s.tool || '').indexOf('browser_') === 0 ? ' browser' : '') + (i < workBoard.steps.length - 1 || workBoard.finished ? ' done' : '');
+        row.className = 'work-step' + (String(s.tool || '').indexOf('browser_') === 0 ? ' browser' : '') + (i < workBoard.steps.length - 1 || workBoard.finished ? ' done' : '') + (isCurrent ? ' current' : '');
+        if (s.agentId) {
+          row.style.borderLeftColor = s.color || agentColor(s.agentId);
+          row.style.borderLeftWidth = '3px';
+        }
         var icon = document.createElement('span');
         icon.className = 'work-step-icon';
         icon.textContent = (i < workBoard.steps.length - 1 || workBoard.finished) ? '✓' : (String(s.tool || '').indexOf('browser_') === 0 ? '◉' : '•');
+        if (s.color) icon.style.background = s.color;
         row.appendChild(icon);
-        row.appendChild(document.createTextNode(s.label));
+        var text = document.createElement('span');
+        text.className = 'work-step-text';
+        if (s.agentName) {
+          var who = document.createElement('span');
+          who.className = 'work-step-agent';
+          who.textContent = s.agentName;
+          who.style.color = s.color || '#39414f';
+          text.appendChild(who);
+          text.appendChild(document.createTextNode(' · '));
+        }
+        text.appendChild(document.createTextNode(s.label));
+        row.appendChild(text);
+        if (isCurrent) {
+          var cursor = document.createElement('span');
+          cursor.className = 'work-step-cursor';
+          cursor.style.background = s.color || agentColor(s.agentId);
+          row.appendChild(cursor);
+        }
         if (s.at) {
           var t = document.createElement('span');
           t.className = 'work-step-time';
@@ -1603,7 +1689,39 @@
     var emptyEl = $('workBoardEmpty');
     if (emptyEl) emptyEl.hidden = workBoard.steps.length > 0;
     var stopBtn = $('workBoardStop');
-    if (stopBtn) stopBtn.disabled = !!workBoard.finished;
+    if (stopBtn) stopBtn.disabled = !!workBoard.finished || !!workBoard.team;
+  }
+
+  // Team mode card: every agent that @everyone put on the team, in its own
+  // colour, with the agent currently holding the pen highlighted.
+  function renderWorkTeam() {
+    var wrap = $('workBoardTeam');
+    var list = $('workBoardTeamMembers');
+    if (!wrap || !list) return;
+    var team = workBoard.team;
+    if (!team) { wrap.hidden = true; list.innerHTML = ''; return; }
+    wrap.hidden = false;
+    list.innerHTML = '';
+    var activeStep = workBoard.steps.filter(function (s) { return s.agentId; }).slice(-1)[0];
+    var activeId = activeStep ? String(activeStep.agentId) : null;
+    (team.members || []).forEach(function (m) {
+      var chip = document.createElement('span');
+      chip.className = 'work-team-member' + (activeId && String(m.id) === activeId ? ' active' : '');
+      chip.style.borderColor = (m.color || '#7c5cff') + '66';
+      chip.style.background = (m.color || '#7c5cff') + '14';
+      var dotc = document.createElement('span');
+      dotc.className = 'work-team-dot';
+      dotc.style.background = m.color || '#7c5cff';
+      chip.appendChild(dotc);
+      chip.appendChild(document.createTextNode(m.name));
+      if (activeId && String(m.id) === activeId) {
+        var now = document.createElement('span');
+        now.className = 'work-team-now';
+        now.textContent = 'now';
+        chip.appendChild(now);
+      }
+      list.appendChild(chip);
+    });
   }
 
   function elapsedLabel(startedAt) {
@@ -1676,16 +1794,27 @@
     var active = status === 'running' || status === 'queued';
     if (active) {
       var existing = state.agentRuns[runId];
-      state.agentRuns[runId] = {
+      var agent = agentById(data.agent_id || (existing && existing.agent_id));
+      var merged = {
         agent_id: data.agent_id || (existing && existing.agent_id),
+        agent_name: data.agent_name || (agent && agent.name) || (existing && existing.agent_name) || '',
+        agent_color: data.agent_color || (agent && agent.profile_color) || (existing && existing.agent_color) || '',
         status: status,
         prompt: data.prompt || (existing && existing.prompt) || '',
         tools_used: data.tools_used || (existing && existing.tools_used) || [],
         steps: (existing && existing.steps) || [],
+        team: (existing && existing.team) || null,
+        swarm_run_id: data.swarm_run_id || (existing && existing.swarm_run_id) || null,
         started_at: existing ? existing.started_at : Date.now()
       };
+      state.agentRuns[runId] = merged;
       renderThinkingRows();
-      if (workBoard.runId && String(workBoard.runId) === String(runId)) renderWorkBoard(false);
+      if (workBoard.runId && String(workBoard.runId) === String(runId)) {
+        workBoard.prompt = merged.prompt;
+        workBoard.team = merged.team;
+        workBoard.agentId = merged.agent_id;
+        renderWorkBoard(false);
+      }
       refreshViewButtons();
     } else {
       finishWorkBoard(runId, status || 'finished');
@@ -1697,6 +1826,19 @@
       // resync so the conversation matches the server exactly.
       if (!data.message_id && state.activeChannelId) loadMessages(state.activeChannelId);
     }
+  }
+
+  function finishTeam(swarmId, status) {
+    var swarm = state.swarms[swarmId];
+    if (!swarm) return;
+    swarm.status = status;
+    if (workBoard.runId && swarm.rowId && String(workBoard.runId) === String(swarm.rowId)) {
+      finishWorkBoard(swarm.rowId, status);
+    }
+    delete state.agentRuns[swarm.rowId];
+    var valid = {};
+    Object.keys(state.agentRuns).forEach(function (id) { valid[id] = true; });
+    pruneThinkingRows(valid);
   }
 
   function stopAgentRun(runId, row) {
@@ -1916,6 +2058,69 @@
           if (workBoard.runId && String(workBoard.runId) === String(actRunId)) {
             workBoard.prompt = data.prompt || workBoard.prompt || '';
             renderWorkBoard(false);
+          }
+        }
+        return;
+      }
+      if (data.type === 'swarm_step') {
+        if (!data.conversation_id || !state.activeChannelId || String(data.conversation_id) === String(state.activeChannelId)) {
+          recordTeamStep(data.swarm_run_id, data);
+        }
+        return;
+      }
+      if (data.type === 'swarm_run') {
+        // A team (swarm) is the whole @everyone turn: one card in the chat,
+        // one board, and each agent's step arrives as swarm_step.
+        var swarmId = data.swarm_run_id;
+        if (!swarmId || (data.conversation_id && state.activeChannelId && String(data.conversation_id) !== String(state.activeChannelId))) return;
+        var swarm = state.swarms[swarmId];
+        var swarmStatus = String(data.action || '').toLowerCase();
+        if (!swarm) {
+          swarm = state.swarms[swarmId] = {
+            id: swarmId,
+            rowId: swarmId,
+            goal: data.goal || '',
+            agentIds: data.agent_ids || [],
+            steps: [],
+            status: swarmStatus,
+            members: (data.agent_ids || []).map(function (id) {
+              var a = agentById(id) || {};
+              return { id: id, name: a.name || 'Agent', color: a.profile_color || '#7c5cff' };
+            })
+          };
+        }
+        swarm.status = swarmStatus;
+        if (data.goal) swarm.goal = data.goal;
+        if (swarmStatus === 'running' || swarmStatus === 'queued') {
+          var teamInfo = {
+            agent_id: swarm.rowId ? (state.agentRuns[swarm.rowId] || {}).agent_id : null,
+            status: swarmStatus,
+            prompt: '@everyone ' + cleanTaskText(swarm.goal),
+            tools_used: [],
+            steps: swarm.steps.slice(),
+            team: { members: swarm.members },
+            swarm_run_id: swarmId,
+            started_at: (state.agentRuns[swarm.rowId] || {}).started_at || Date.now()
+          };
+          state.agentRuns[swarm.rowId] = teamInfo;
+          renderThinkingRows();
+          refreshViewButtons();
+        } else if (swarmStatus === 'succeeded' || swarmStatus === 'failed' || swarmStatus === 'cancelled') {
+          finishTeam(swarmId, swarmStatus === 'succeeded' ? 'succeeded' : swarmStatus);
+        }
+        return;
+      }
+      if (data.type === 'agent_handoff') {
+        // One agent passed the work to another: show it as its own message
+        // in the chat, then the target's run takes over.
+        if (!data.conversation_id || !state.activeChannelId || String(data.conversation_id) === String(state.activeChannelId)) {
+          var hFrom = data.from_agent_name || 'An agent';
+          var hTo = data.to_agent_name || 'another agent';
+          toast(hFrom + ' handed this off to ' + hTo);
+          if (data.from_run_id) {
+            finishWorkBoard(data.from_run_id, 'succeeded');
+            delete state.agentRuns[data.from_run_id];
+            renderThinkingRows();
           }
         }
         return;
@@ -2156,7 +2361,7 @@
   // have its own Browser Use cloud computer (Phase 11). The Allow button in
   // app.js is only a local toggle there — live.js owns the real start/stop
   // by intercepting it (capture phase) so app.js's toggle never fires.
-  var computerState = { agent: null, computer: null, busy: false, configured: null, autoStart: null, autoStartBusy: false, agentId: null };
+  var computerState = { agent: null, computer: null, busy: false, configured: null, agentId: null };
   function renderComputerAgentLive() {
     var agents = state.agents || [];
     var sel = $('computerAgentSelect');
@@ -2211,13 +2416,13 @@
     var allowText = $('computerAllowText');
     var allowBtn = $('computerAllowBtn');
     var screenText = $('computerScreenText');
-    var awakeEl = $('computerAwakeMins');
+    var awakeEl = $('computerAwakeLabel');
     var pageEl = document.querySelector('.computer-screen-page');
     var addrUrlEl = $('computerAddrUrl');
     var titleEl = $('computerPageTitle');
-    var dotEl = $('computerStatusDot');
-    var statusTextEl = $('computerStatusText');
-    var metaEl = $('computerStatusMeta');
+    var dotEl = null;
+    var statusTextEl = null;
+    var metaEl = null;
     var loginProfileEl = $('computerLoginProfile');
 
     var running = !!(comp && (comp.status === 'active' || comp.status === 'starting'));
@@ -2240,12 +2445,24 @@
       screenText.textContent = msg;
     }
     if (awakeEl) {
-      var mins = 0;
-      if (comp && comp.started_at) {
+      // Real numbers only: awake time since the computer started and what is
+      // left before the provider's time limit, both from the API row.
+      if (comp && comp.started_at && running) {
         var start = new Date(comp.started_at).getTime();
-        if (!isNaN(start)) mins = Math.max(0, Math.floor((Date.now() - start) / 60000));
+        var mins = isNaN(start) ? 0 : Math.max(0, Math.floor((Date.now() - start) / 60000));
+        var left = comp.timeout_at
+          ? Math.max(0, Math.floor((new Date(comp.timeout_at).getTime() - Date.now()) / 60000))
+          : null;
+        awakeEl.textContent = 'Awake ' + mins + ' min' + (left === null ? '' : ' · ' + left + ' min left');
+      } else if (!agent) {
+        awakeEl.textContent = 'No agent selected';
+      } else if (computerState.configured === false) {
+        awakeEl.textContent = 'Not configured on the server';
+      } else if (comp) {
+        awakeEl.textContent = computerStatusLabel();
+      } else {
+        awakeEl.textContent = 'Not running';
       }
-      awakeEl.textContent = String(mins);
     }
     if (pageEl) {
       var old = pageEl.querySelector('.computer-live-frame');
@@ -2260,13 +2477,15 @@
           frame.setAttribute('allow', 'fullscreen');
           pageEl.appendChild(frame);
         }
-        if (addrUrlEl) addrUrlEl.textContent = 'live.browser-use.com — ' + agent.name + '’s cloud screen';
-        if (titleEl) titleEl.textContent = agent.name + ' — Chromium (cloud computer)';
+        // Only real values are shown: the provider's live view URL and the
+        // agent's name. No invented page address.
+        if (addrUrlEl) addrUrlEl.textContent = comp.live_url;
+        if (titleEl) titleEl.textContent = agent.name + '’s computer';
       } else {
         if (old) old.remove();
         screenText.hidden = false;
         if (addrUrlEl) addrUrlEl.textContent = 'about:blank';
-        if (titleEl) titleEl.textContent = 'about:blank — Chromium';
+        if (titleEl) titleEl.textContent = 'about:blank';
       }
     }
     if (dotEl && statusTextEl) {
@@ -2292,19 +2511,6 @@
         metaEl.textContent = meta;
       }
     }
-    if (loginProfileEl) {
-      loginProfileEl.textContent = comp && (comp.status === 'active' || comp.status === 'starting')
-        ? 'Running — isolated per agent'
-        : 'Not running';
-      loginProfileEl.classList.toggle('connected', !!(comp && (comp.status === 'active' || comp.status === 'starting')));
-    }
-    renderComputerActivity();
-    maybeLoadComputerActivity();
-    renderComputerAutoStart();
-    if (agent && computerState.autoStart === null && !computerState.autoStartLoading) {
-      computerState.autoStartLoading = true;
-      loadComputerAutoStart().then(function () { computerState.autoStartLoading = false; });
-    }
   }
 
   function renderComputerActivity() {
@@ -2319,11 +2525,27 @@
     }
     var acts = computerState.activity || [];
     if (acts.length) {
+      // Fold consecutive repeats of the same action into one row with a count
+      // (start/stop churn would otherwise bury the real activity). Derived
+      // from the events themselves, not from a fixed list of actions.
+      var folded = [];
       acts.forEach(function (a) {
+        var last = folded[folded.length - 1];
+        if (last && last.action === a.action) {
+          last.count += 1;
+          last.latest = a;
+        } else {
+          folded.push({ action: a.action, count: 1, latest: a });
+        }
+      });
+      folded.forEach(function (group) {
+        var a = group.latest;
         var row = compEl('div', 'computer-event');
         var time = a.created_at ? new Date(a.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         if (time) row.appendChild(compEl('span', 'computer-event-time', time));
-        row.appendChild(compEl('span', '', computerActionLabel(a.action)));
+        var label = computerActionLabel(group.action);
+        if (group.count > 1) label += ' ×' + group.count;
+        row.appendChild(compEl('span', '', label));
         box.appendChild(row);
       });
       return;
@@ -2445,43 +2667,6 @@
     });
   }
 
-  function renderComputerAutoStart() {
-    var btn = $('computerAutoStartBtn');
-    if (!btn) return;
-    var on = computerState.autoStart !== false;
-    btn.textContent = computerState.autoStartBusy ? '…' : (on ? 'On' : 'Off');
-    btn.classList.toggle('on', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    btn.disabled = computerState.autoStartBusy || !state.workspace || computerState.configured === false;
-  }
-
-  function loadComputerAutoStart() {
-    if (!state.workspace || !API.getComputerAutoStart) return Promise.resolve(null);
-    return API.getComputerAutoStart(state.workspace.id).then(function (r) {
-      if (r && typeof r.auto_start_computers === 'boolean') computerState.autoStart = r.auto_start_computers;
-      if (r && typeof r.configured === 'boolean') computerState.configured = r.configured;
-      renderComputerAutoStart();
-      return r;
-    }).catch(function () { return null; });
-  }
-
-  function toggleComputerAutoStart() {
-    if (!state.workspace || !API.setComputerAutoStart || computerState.autoStartBusy) return;
-    var next = !(computerState.autoStart !== false);
-    computerState.autoStartBusy = true;
-    renderComputerAutoStart();
-    API.setComputerAutoStart(state.workspace.id, next).then(function (r) {
-      computerState.autoStartBusy = false;
-      if (r && typeof r.auto_start_computers === 'boolean') computerState.autoStart = r.auto_start_computers;
-      else computerState.autoStart = next;
-      renderComputerAutoStart();
-      toast(next ? 'Agents can now start their own computers' : 'Agents must ask before using their computers');
-    }).catch(function (err) {
-      computerState.autoStartBusy = false;
-      renderComputerAutoStart();
-      toast('Could not change auto-start: ' + (err && err.message ? err.message : 'error'));
-    });
-  }
 
   function wireComputerLive() {
     var agentSel = $('computerAgentSelect');
@@ -2518,21 +2703,21 @@
         else startComputer();
       }, true);
     }
-    var autoStartBtn = $('computerAutoStartBtn');
-    if (autoStartBtn && !autoStartBtn.dataset.wired) {
-      autoStartBtn.dataset.wired = '1';
-      autoStartBtn.addEventListener('click', function (ev) {
-        ev.stopImmediatePropagation();
-        ev.preventDefault();
-        toggleComputerAutoStart();
-      }, true);
-    }
     var refreshBtn = $('computerRefreshBtn');
     if (refreshBtn) {
       refreshBtn.addEventListener('click', function () {
         loadComputerStatus().then(loadAgentComputer);
-        loadComputerAutoStart();
       }, true);
+    }
+    // Reload really reloads the live screen; Back/Forward have no backend
+    // capability yet, so they stay disabled instead of pretending to work.
+    var reloadBtn = $('computerNavReload');
+    if (reloadBtn) {
+      reloadBtn.addEventListener('click', function () {
+        var frame = document.querySelector('.computer-live-frame');
+        if (frame) frame.src = frame.src;
+        else loadAgentComputer();
+      });
     }
     var panel = $('computerPanel');
     if (panel) {
@@ -2599,6 +2784,34 @@
 
   // ---------------- brain ----------------
 
+  // One colour per entity kind the extractor can produce (a few aliases for
+  // older data). Unknown kinds fall back to grey, never to a fake colour.
+  var BRAIN_KIND_STYLES = {
+    person: { color: '#d64545', label: 'People' },
+    organization: { color: '#8a6d1f', label: 'Organizations' },
+    product: { color: '#2f6fed', label: 'Products' },
+    project: { color: '#7c5cff', label: 'Projects' },
+    concept: { color: '#9aa1af', label: 'Concepts' },
+    technology: { color: '#0e9aa7', label: 'Technology' },
+    location: { color: '#22a56b', label: 'Locations' },
+    event: { color: '#e8930c', label: 'Events' },
+    metric: { color: '#c247a5', label: 'Metrics' },
+    user: { color: '#d64545', label: 'People' },
+    agent: { color: '#e8930c', label: 'Agents' },
+    channel: { color: '#2f6fed', label: 'Channels' },
+  };
+  var BRAIN_FALLBACK = { color: '#9aa1af', label: 'Other' };
+
+  function brainStyle(kind) {
+    return BRAIN_KIND_STYLES[String(kind || '').toLowerCase()] || BRAIN_FALLBACK;
+  }
+
+  function kindNamesOf(nodes) {
+    var seen = {};
+    nodes.forEach(function (node) { seen[String(node.kind || '').toLowerCase()] = true; });
+    return Object.keys(seen).filter(Boolean).sort();
+  }
+
   function loadBrain() {
     if (!state.workspace) return Promise.resolve(null);
     return API.brainGraph(state.workspace.id, 200).then(function (graph) {
@@ -2606,6 +2819,85 @@
       renderBrainLive(graph);
       return graph;
     }).catch(function () { return null; });
+  }
+
+  // Force layout over the REAL graph: dots repel, edges pull, and a weak pull
+  // to the centre plus per-kind gravity keeps clusters readable. Deterministic
+  // (seed by index) so a reload looks the same, and no positions are invented
+  // beyond layout of nodes that actually exist.
+  function brainLayout(nodes, edges, W, H) {
+    var n = nodes.length;
+    var pos = {};
+    nodes.forEach(function (node, i) {
+      var angle = (i / Math.max(n, 1)) * Math.PI * 2;
+      var radius = n <= 1 ? 0 : Math.min(W, H) * (0.12 + (i % 4) * 0.07);
+      pos[node.id] = { x: W / 2 + Math.cos(angle) * radius, y: H / 2 + Math.sin(angle) * radius };
+    });
+    // Kind anchors: each kind gets a slot on a ring so its entities cluster.
+    var kindNames = Object.keys(nodes.reduce(function (acc, node) {
+      acc[String(node.kind || '').toLowerCase()] = true;
+      return acc;
+    }, {})).sort();
+    var anchors = {};
+    kindNames.forEach(function (kind, i) {
+      var a = (i / Math.max(kindNames.length, 1)) * Math.PI * 2;
+      anchors[kind] = {
+        x: W / 2 + Math.cos(a) * Math.min(W, H) * 0.22,
+        y: H / 2 + Math.sin(a) * Math.min(W, H) * 0.22,
+      };
+    });
+
+    var ids = nodes.map(function (node) { return node.id; });
+    var degree = {};
+    ids.forEach(function (id) { degree[id] = 0; });
+    edges.forEach(function (e) {
+      if (degree[e.source] !== undefined) degree[e.source] += 1;
+      if (degree[e.target] !== undefined) degree[e.target] += 1;
+    });
+
+    var iterations = n > 120 ? 60 : 120;
+    for (var it = 0; it < iterations; it++) {
+      var cool = 1 - it / iterations;
+      // Repulsion between every pair (n is capped at the API limit, small).
+      for (var i = 0; i < n; i++) {
+        var a = pos[ids[i]];
+        for (var j = i + 1; j < n; j++) {
+          var b = pos[ids[j]];
+          var dx = a.x - b.x, dy = a.y - b.y;
+          var d2 = dx * dx + dy * dy || 0.01;
+          if (d2 > 90000) continue; // far enough apart, skip
+          var f = (3200 * cool) / d2;
+          var d = Math.sqrt(d2);
+          var ux = dx / d, uy = dy / d;
+          a.x += ux * f; a.y += uy * f;
+          b.x -= ux * f; b.y -= uy * f;
+        }
+      }
+      // Edges pull connected nodes together (heavier relations pull harder).
+      edges.forEach(function (e) {
+        var a = pos[e.source], b = pos[e.target];
+        if (!a || !b) return;
+        var dx = b.x - a.x, dy = b.y - a.y;
+        var d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+        var target = 90;
+        var strength = 0.02 + Math.min((e.weight || 1), 5) * 0.006;
+        var pull = (d - target) * strength * cool;
+        var ux = dx / d, uy = dy / d;
+        a.x += ux * pull; a.y += uy * pull;
+        b.x -= ux * pull; b.y -= uy * pull;
+      });
+      // Per-kind gravity + gentle centring, then keep inside the canvas.
+      nodes.forEach(function (node) {
+        var p = pos[node.id];
+        var anchor = anchors[String(node.kind || '').toLowerCase()];
+        if (anchor) { p.x += (anchor.x - p.x) * 0.012 * cool; p.y += (anchor.y - p.y) * 0.012 * cool; }
+        p.x += (W / 2 - p.x) * 0.004;
+        p.y += (H / 2 - p.y) * 0.004;
+        p.x = Math.max(40, Math.min(W - 40, p.x));
+        p.y = Math.max(40, Math.min(H - 40, p.y));
+      });
+    }
+    return { pos: pos, degree: degree };
   }
 
   function renderBrainLive(graph) {
@@ -2616,30 +2908,36 @@
     var edges = graph.edges || [];
     var counts = graph.counts || {};
 
-    // Layout: force-ish ring layout by index (deterministic, honest positions
-    // only for display; all nodes/edges are real API data).
     var W = 920, H = 560;
-    var positions = {};
-    nodes.forEach(function (n, i) {
-      var angle = (i / Math.max(nodes.length, 1)) * Math.PI * 2;
-      var radius = nodes.length <= 1 ? 0 : 150 + (i % 3) * 55;
-      positions[n.id] = {
-        x: W / 2 + Math.cos(angle) * radius,
-        y: H / 2 + Math.sin(angle) * radius * 0.72,
-      };
-    });
+    var layout = brainLayout(nodes, edges, W, H);
+    var positions = layout.pos;
+    var degree = layout.degree;
+    var maxMentions = nodes.reduce(function (m, node) { return Math.max(m, node.mention_count || 0); }, 1);
+
+    // Pan/zoom state lives on the graph element (CSS transform on .brain-graph).
+    var view = { x: 0, y: 0, scale: 1 };
+    function applyView() {
+      container.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')';
+    }
 
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-    svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
+    // "none" stretches the drawing to the container exactly like the nodes'
+    // percentage positions do; any other value letterboxes the edges away
+    // from the dots whenever the canvas aspect ratio differs from 920x560.
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;overflow:visible';
+    var maxWeight = edges.reduce(function (m, e) { return Math.max(m, e.weight || 1); }, 1);
     edges.forEach(function (e) {
       var a = positions[e.source], b = positions[e.target];
       if (!a || !b) return;
       var line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
       line.setAttribute('x1', a.x); line.setAttribute('y1', a.y);
       line.setAttribute('x2', b.x); line.setAttribute('y2', b.y);
-      line.setAttribute('stroke', 'rgba(120,130,150,.45)');
-      line.setAttribute('stroke-width', '1');
+      var w = (e.weight || 1) / maxWeight;
+      line.setAttribute('stroke', 'rgba(120,130,150,' + (0.22 + w * 0.35) + ')');
+      line.setAttribute('stroke-width', (0.8 + w * 2).toFixed(2));
+      line.setAttribute('stroke-linecap', 'round');
       svg.appendChild(line);
     });
     container.appendChild(svg);
@@ -2652,40 +2950,169 @@
       container.appendChild(empty);
     }
 
-    nodes.forEach(function (n) {
-      var pos = positions[n.id];
+    var buttons = {};
+    nodes.forEach(function (node) {
+      var pos = positions[node.id];
+      var style = brainStyle(node.kind);
       var btn = document.createElement('button');
       btn.type = 'button';
-      var kindClass = /person|user/i.test(n.kind || '') ? 'node-red' : 'node-grey';
-      btn.className = 'brain-node ' + kindClass;
-      btn.dataset.kind = n.kind || '';
-      btn.dataset.name = n.name || '';
-      btn.dataset.mentions = String(n.mention_count || 0);
-      btn.setAttribute('aria-label', (n.name || 'node') + ' node');
+      btn.className = 'brain-node';
+      btn.dataset.kind = node.kind || '';
+      btn.dataset.name = node.name || '';
+      btn.dataset.mentions = String(node.mention_count || 0);
+      btn.setAttribute('aria-label', (node.name || 'node') + ' node');
       btn.style.left = ((pos.x / W) * 100) + '%';
       btn.style.top = ((pos.y / H) * 100) + '%';
-      var size = 18 + Math.min((n.mention_count || 0) * 3, 30);
+      var mentions = node.mention_count || 0;
+      var size = 14 + Math.min(Math.sqrt(mentions + 1) * 9, 34) + Math.min(degree[node.id] || 0, 8) * 1.5;
       btn.style.width = size + 'px';
       btn.style.height = size + 'px';
-      btn.title = (n.name || '') + ' (' + (n.kind || '') + ')';
-      btn.addEventListener('click', function () {
-        var title = $('brainRightTitle');
-        var refs = $('brainRefCount');
-        if (title) title.textContent = n.name || 'Node';
-        if (refs) refs.textContent = String(n.mention_count || 0);
-        container.querySelectorAll('.brain-node').forEach(function (x) { x.classList.remove('selected'); });
-        btn.classList.add('selected');
-        toast((n.name || 'Node') + ' — ' + (n.kind || 'entity') + ' · mentioned ' + (n.mention_count || 0) + 'x' + (n.description ? ' · ' + n.description : ''));
+      btn.style.background = style.color;
+      if (mentions >= maxMentions * 0.6) btn.classList.add('hub');
+      btn.title = (node.name || '') + ' (' + (node.kind || '') + ') · ' + mentions + ' mentions';
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        selectBrainNode(node, btn);
       });
+      buttons[node.id] = btn;
       container.appendChild(btn);
     });
 
+    var selectedId = null;
+    function selectBrainNode(node, btn) {
+      selectedId = node.id;
+      var neighbours = {};
+      edges.forEach(function (e) {
+        if (e.source === node.id) neighbours[e.target] = true;
+        if (e.target === node.id) neighbours[e.source] = true;
+      });
+      Object.keys(buttons).forEach(function (id) {
+        buttons[id].classList.toggle('selected', id === node.id);
+        buttons[id].classList.toggle('dim', id !== node.id && !neighbours[id]);
+      });
+      var title = $('brainRightTitle');
+      var refs = $('brainRefCount');
+      if (title) title.textContent = node.name || 'Node';
+      if (refs) refs.textContent = String(node.mention_count || 0);
+      toast((node.name || 'Node') + ' — ' + (node.kind || 'entity') + ' · ' +
+        (node.mention_count || 0) + ' mentions · ' + Object.keys(neighbours).length + ' connections' +
+        (node.description ? ' · ' + node.description : ''));
+    }
+
+    // Kind filters: "All" plus one per kind that actually exists in the graph.
+    var filterBar = $('brainFilters');
+    if (filterBar) {
+      filterBar.innerHTML = '';
+      var filterKinds = ['All'].concat(kindNamesOf(nodes));
+      filterKinds.forEach(function (kind, i) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'brain-filter' + (i === 0 ? ' active' : '');
+        b.dataset.filter = kind;
+        b.textContent = kind === 'All' ? 'All' : brainStyle(kind).label;
+        b.addEventListener('click', function () {
+          filterBar.querySelectorAll('.brain-filter').forEach(function (x) { x.classList.remove('active'); });
+          b.classList.add('active');
+          var want = kind.toLowerCase();
+          nodes.forEach(function (node) {
+            var btn = buttons[node.id];
+            if (btn) btn.style.display = want === 'all' || String(node.kind || '').toLowerCase() === want ? '' : 'none';
+          });
+        });
+        filterBar.appendChild(b);
+      });
+    }
+
+    // Click empty canvas clears the selection and restores every node.
+    container.addEventListener('click', function () {
+      selectedNodeReset();
+    });
+    function selectedNodeReset() {
+      selectedId = null;
+      Object.keys(buttons).forEach(function (id) {
+        buttons[id].classList.remove('selected', 'dim');
+      });
+    }
+
+    // Drag to pan (handlers live on the canvas element, never on window, so a
+    // re-render cannot stack duplicate listeners).
+    var dragEl = $('brainCanvas') || container;
+    var dragging = false, lastX = 0, lastY = 0;
+    container.addEventListener('pointerdown', function (ev) {
+      if (ev.target.closest('.brain-node')) return;
+      dragging = true; lastX = ev.clientX; lastY = ev.clientY;
+      dragEl.style.cursor = 'grabbing';
+      try { dragEl.setPointerCapture(ev.pointerId); } catch (err) { /* older browsers */ }
+    });
+    dragEl.addEventListener('pointermove', function (ev) {
+      if (!dragging) return;
+      view.x += ev.clientX - lastX; view.y += ev.clientY - lastY;
+      lastX = ev.clientX; lastY = ev.clientY;
+      applyView();
+    });
+    dragEl.addEventListener('pointerup', function () {
+      dragging = false;
+      dragEl.style.cursor = '';
+    });
+
+    var canvas = dragEl;
+    canvas.addEventListener('wheel', function (ev) {
+      ev.preventDefault();
+      view.scale = Math.max(0.4, Math.min(2.5, view.scale * (ev.deltaY < 0 ? 1.1 : 0.9)));
+      applyView();
+    }, { passive: false });
+    var zoomIn = $('brainZoomIn'), zoomOut = $('brainZoomOut'), zoomFit = $('brainZoomFit');
+    if (zoomIn) zoomIn.onclick = function () { view.scale = Math.min(2.5, view.scale * 1.15); applyView(); };
+    if (zoomOut) zoomOut.onclick = function () { view.scale = Math.max(0.4, view.scale / 1.15); applyView(); };
+    if (zoomFit) zoomFit.onclick = function () { view = { x: 0, y: 0, scale: 1 }; applyView(); };
+
+    // Real counters in the side panel (no invented numbers).
     var things = $('brainThingsCount');
     if (things) things.textContent = String(nodes.length);
     var treeCounts = document.querySelectorAll('.tree-count');
     if (treeCounts[0]) treeCounts[0].textContent = String(counts.entities_total !== undefined ? counts.entities_total : nodes.length);
     var refsEl = $('brainRefCount');
     if (refsEl && !nodes.length) refsEl.textContent = '0';
+    var kindRows = document.querySelectorAll('.brain-kind-row');
+    var byKind = (counts && counts.by_kind) || {};
+    var kindOrder = Object.keys(byKind).sort(function (a, b) { return byKind[b] - byKind[a]; });
+    var legend = $('brainLegend');
+    if (legend) {
+      legend.innerHTML = '';
+      kindOrder.slice(0, 4).forEach(function (kind) {
+        var span = document.createElement('span');
+        var dot = document.createElement('i');
+        dot.className = 'dot';
+        dot.style.background = brainStyle(kind).color;
+        span.appendChild(dot);
+        span.appendChild(document.createTextNode(brainStyle(kind).label));
+        legend.appendChild(span);
+      });
+      var sep = document.createElement('span');
+      sep.className = 'legend-sep';
+      legend.appendChild(sep);
+      var hint = document.createElement('span');
+      hint.innerHTML = '<i class="dot dot-grey small"></i>Bigger dots are referred to more';
+      legend.appendChild(hint);
+    }
+    kindRows.forEach(function (row, i) {
+      var kind = kindOrder[i];
+      var head = row.querySelector('.brain-kind-head span');
+      var num = row.querySelector('.brain-kind-head span:last-child');
+      var bar = row.querySelector('.brain-kind-bar i');
+      var note = row.querySelector('.brain-kind-note');
+      if (kind) {
+        if (head) head.textContent = brainStyle(kind).label;
+        if (num) num.textContent = String(byKind[kind]);
+        if (bar) bar.style.width = Math.min(100, (byKind[kind] / Math.max(nodes.length, 1)) * 100) + '%';
+        if (note) note.textContent = byKind[kind] + (byKind[kind] === 1 ? ' thing' : ' things');
+      } else {
+        if (head) head.textContent = 'No kind yet';
+        if (num) num.textContent = '0';
+        if (bar) bar.style.width = '0%';
+        if (note) note.textContent = '0 things';
+      }
+    });
   }
 
   // ---------------- agents modals (live data into existing renderers) ----------------
