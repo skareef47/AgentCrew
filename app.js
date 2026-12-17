@@ -554,15 +554,15 @@
   var agentPinInput = document.getElementById('agentPin');
 
   var CHARACTERS = [
-    { name: 'Bean', body: '#f0d9c8', belly: '#f7e8d9', dark: '#7a4a2b', accent: '#a9714b', ears: 'antler' },
-    { name: 'Bub', body: '#d99a63', belly: '#eec39b', dark: '#6e3d16', accent: '#b07a45', ears: 'bear' },
-    { name: 'Leo', body: '#ff9a4d', belly: '#ffb984', dark: '#7a3403', accent: '#ff8a3d', ears: 'tuft' },
-    { name: 'Miso', body: '#9b6ef3', belly: '#bfa0f7', dark: '#3d1a78', accent: '#7c4dff', ears: 'cat' },
-    { name: 'Nova', body: '#ff8fab', belly: '#ffb3c6', dark: '#8a2440', accent: '#ff6b96', ears: 'bunny' },
-    { name: 'Sprout', body: '#69c24a', belly: '#95dd7d', dark: '#1e5610', accent: '#4caf2f', ears: 'sprout' },
-    { name: 'Theo', body: '#5fd3c4', belly: '#a5ecdf', dark: '#17695e', accent: '#3ec6b2', ears: 'antenna' },
-    { name: 'Zee', body: '#5b8def', belly: '#93b4f7', dark: '#1d3a78', accent: '#3f74e0', ears: 'round' },
-    { name: 'Ziggy', body: '#ffc53d', belly: '#ffd97a', dark: '#7a5200', accent: '#ffb703', ears: 'bunny' }
+    { name: 'Bean', body: '#f0d9c8', belly: '#f7e8d9', dark: '#7a4a2b', accent: '#a9714b', ears: 'antler', img: 'assets/characters/bean.png' },
+    { name: 'Bub', body: '#d99a63', belly: '#eec39b', dark: '#6e3d16', accent: '#b07a45', ears: 'bear', img: 'assets/characters/bub.png' },
+    { name: 'Leo', body: '#ff9a4d', belly: '#ffb984', dark: '#7a3403', accent: '#ff8a3d', ears: 'tuft', img: 'assets/characters/leo.png' },
+    { name: 'Miso', body: '#9b6ef3', belly: '#bfa0f7', dark: '#3d1a78', accent: '#7c4dff', ears: 'cat', img: 'assets/characters/miso.png' },
+    { name: 'Nova', body: '#ff8fab', belly: '#ffb3c6', dark: '#8a2440', accent: '#ff6b96', ears: 'bunny', img: 'assets/characters/nova.png' },
+    { name: 'Sprout', body: '#69c24a', belly: '#95dd7d', dark: '#1e5610', accent: '#4caf2f', ears: 'sprout', img: 'assets/characters/sprout.png' },
+    { name: 'Theo', body: '#5fd3c4', belly: '#a5ecdf', dark: '#17695e', accent: '#3ec6b2', ears: 'antenna', img: 'assets/characters/theo.png' },
+    { name: 'Zee', body: '#5b8def', belly: '#93b4f7', dark: '#1d3a78', accent: '#3f74e0', ears: 'round', img: 'assets/characters/zee.png' },
+    { name: 'Ziggy', body: '#ffc53d', belly: '#ffd97a', dark: '#7a5200', accent: '#ffb703', ears: 'bunny', img: 'assets/characters/ziggy.png' }
   ];
   var PROFILE_COLORS = [
     { name: 'Charcoal', hex: '#15181d' },
@@ -577,6 +577,11 @@
   var selectedColor = 'Charcoal';
 
   function blobSVG(c, sizeClass) {
+    if (c.img) {
+      // A character drawn from its artwork: the card image is cropped to the
+      // character itself (the label is the last ~18% of the picture).
+      return '<svg viewBox="0 0 64 64" class="' + (sizeClass || '') + '" aria-hidden="true"><image href="' + c.img + '" x="0" y="0" width="64" height="64" preserveAspectRatio="xMidYMid slice"/></svg>';
+    }
     var ears = '';
     if (c.ears === 'antler') {
       ears = '<path d="M16 20c-2-6 1-11 5-13M48 20c2-6-1-11-5-13" stroke="' + c.accent + '" stroke-width="3.4" stroke-linecap="round" fill="none"/>';
@@ -1515,6 +1520,9 @@
     });
   }
 
+  // The Allow button is owned by live.js (it starts/stops the real computer).
+  // app.js keeps only the neutral label until an agent is bound.
+
   document.querySelectorAll('.computer-mode-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
       document.querySelectorAll('.computer-mode-btn').forEach(function (b) { b.classList.remove('active'); });
@@ -2011,4 +2019,14 @@
   });
 
   autoGrow();
+  // live.js draws agent avatars and creates agents; it reads the character
+  // list from here and the current picker selection.
+  window.AgentArenaCharacters = CHARACTERS;
+  window.AgentArenaPicker = {
+    character: function () { return selectedCharacter; },
+    color: function () {
+      var col = PROFILE_COLORS.filter(function (x) { return x.name === selectedColor; })[0];
+      return col ? col.hex : '';
+    }
+  };
 })();

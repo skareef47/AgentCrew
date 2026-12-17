@@ -37,6 +37,14 @@ class SourceKind(str, enum.Enum):
     TEXT = "text"          # pasted text (still real user content)
 
 
+class BrainScope(str, enum.Enum):
+    # Which knowledge store a document feeds. GENERAL is the workspace Brain
+    # shown on the Brain page; POLICY is the company-policy store that only
+    # the assistant chat retrieves from.
+    GENERAL = "general"
+    POLICY = "policy"
+
+
 class Document(Base, TimestampMixin):
     __tablename__ = "documents"
 
@@ -67,6 +75,13 @@ class Document(Base, TimestampMixin):
     extracted_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     folder: Mapped[str] = mapped_column(String(400), nullable=False, default="")
+    # General Brain documents vs the assistant's company-policy store.
+    scope: Mapped[BrainScope] = mapped_column(
+        SAEnum(BrainScope, name="document_scope"),
+        nullable=False,
+        default=BrainScope.GENERAL,
+        index=True,
+    )
     tags: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     uploaded_by_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True

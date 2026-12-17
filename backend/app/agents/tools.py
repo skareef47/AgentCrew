@@ -284,6 +284,357 @@ COMPUTER_TOOL_NAMES = ["browser_navigate", "browser_read", "browser_click", "bro
 MAIL_TOOL_NAMES = ["mail_search", "mail_read", "mail_draft", "mail_send"]
 DRIVE_TOOL_NAMES = ["drive_search", "drive_read", "drive_create"]
 
+# ---- Google Calendar: the workspace's connected calendar ----
+# Times are written the way a person says them ("2026-12-18 15:00") and read in
+# the workspace's CALENDAR_TIMEZONE; a plain date makes an all-day event.
+TOOL_SCHEMAS["calendar_list"] = {
+    "type": "function",
+    "function": {
+        "name": "calendar_list",
+        "description": "List the connected Google account's calendars (id, name, primary, access role). Call this first when you need a calendar id other than 'primary'.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+TOOL_SCHEMAS["calendar_events"] = {
+    "type": "function",
+    "function": {
+        "name": "calendar_events",
+        "description": "List events in a time window (default: now to 7 days ahead), optionally filtered by words. Returns id, title, start, end, location and link for each.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "time_min": {"type": "string", "description": "Window start, e.g. 2026-12-18 or 2026-12-18 09:00. Empty = now."},
+                "time_max": {"type": "string", "description": "Window end. Empty = 7 days after the start."},
+                "query": {"type": "string", "description": "Optional words to match in the event title/description."},
+                "calendar_id": {"type": "string", "description": "Calendar id from calendar_list; default 'primary'."},
+                "limit": {"type": "integer", "description": "Max events (1-50, default 20)."},
+            },
+        },
+    },
+}
+TOOL_SCHEMAS["calendar_read"] = {
+    "type": "function",
+    "function": {
+        "name": "calendar_read",
+        "description": "Read one calendar event in full: description, attendees, location, conference link and recurrence.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "event_id": {"type": "string", "description": "Event id from calendar_events."},
+                "calendar_id": {"type": "string", "description": "Calendar id; default 'primary'."},
+            },
+            "required": ["event_id"],
+        },
+    },
+}
+TOOL_SCHEMAS["calendar_create_event"] = {
+    "type": "function",
+    "function": {
+        "name": "calendar_create_event",
+        "description": "Create a real event in the connected Google Calendar. Use it whenever the user asks to schedule, book or add a meeting/reminder. A plain date (2026-12-18) makes an all-day event; a time (2026-12-18 15:00) makes a timed one.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string", "description": "Event title."},
+                "start": {"type": "string", "description": "Start: 2026-12-18 15:00 or 2026-12-18 (all day)."},
+                "end": {"type": "string", "description": "End. Empty = one hour later (or the next day for all-day events)."},
+                "description": {"type": "string", "description": "Optional details/agenda."},
+                "location": {"type": "string", "description": "Optional place or meeting link."},
+                "attendees": {"type": "array", "items": {"type": "string"}, "description": "Optional guest email addresses."},
+                "calendar_id": {"type": "string", "description": "Calendar id; default 'primary'."},
+            },
+            "required": ["summary", "start"],
+        },
+    },
+}
+TOOL_SCHEMAS["calendar_update_event"] = {
+    "type": "function",
+    "function": {
+        "name": "calendar_update_event",
+        "description": "Change an existing event (title, start, end, description or location). Only the fields you pass are changed.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "event_id": {"type": "string", "description": "Event id from calendar_events."},
+                "summary": {"type": "string", "description": "New title."},
+                "start": {"type": "string", "description": "New start, e.g. 2026-12-18 16:00."},
+                "end": {"type": "string", "description": "New end."},
+                "description": {"type": "string", "description": "New description."},
+                "location": {"type": "string", "description": "New location."},
+                "calendar_id": {"type": "string", "description": "Calendar id; default 'primary'."},
+            },
+            "required": ["event_id"],
+        },
+    },
+}
+TOOL_SCHEMAS["calendar_delete_event"] = {
+    "type": "function",
+    "function": {
+        "name": "calendar_delete_event",
+        "description": "Delete an event. This cannot be undone: the first call only asks for confirmation; repeat it with confirmed=true after the user agrees.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "event_id": {"type": "string", "description": "Event id from calendar_events."},
+                "calendar_id": {"type": "string", "description": "Calendar id; default 'primary'."},
+                "confirmed": {"type": "boolean", "description": "Set true only after the user explicitly agreed to delete."},
+            },
+            "required": ["event_id"],
+        },
+    },
+}
+CALENDAR_TOOL_NAMES = [
+    "calendar_list", "calendar_events", "calendar_read",
+    "calendar_create_event", "calendar_update_event", "calendar_delete_event",
+]
+
+# ---- Notion: the workspace's connected Notion workspace ----
+# Reading finds the pages an agent should update; the two create tools put a
+# whole document or database into Notion from the model's own spec, so one
+# prompt ("make a project plan page in Notion") produces real nested content.
+TOOL_SCHEMAS["notion_search"] = {
+    "type": "function",
+    "function": {
+        "name": "notion_search",
+        "description": "Search the workspace's connected Notion for pages and databases by title (or list recently edited ones when query is empty). Returns id, title, type and url.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Words to match in page or database titles. Empty = recently edited."},
+                "limit": {"type": "integer", "description": "Max results (1-25, default 10)."},
+            },
+        },
+    },
+}
+TOOL_SCHEMAS["notion_read"] = {
+    "type": "function",
+    "function": {
+        "name": "notion_read",
+        "description": "Read a Notion page: its properties and full text (headings, paragraphs, bullets, tables) with headings marked as markdown.",
+        "parameters": {
+            "type": "object",
+            "properties": {"page_id": {"type": "string", "description": "Page id from notion_search."}},
+            "required": ["page_id"],
+        },
+    },
+}
+TOOL_SCHEMAS["notion_create_page"] = {
+    "type": "function",
+    "function": {
+        "name": "notion_create_page",
+        "description": (
+            "Create a real page in the connected Notion workspace with markdown content: "
+            "headings (# / ## / ###), bullets (-), numbered lists, quotes (>), dividers (---), "
+            "fenced code blocks and table rows (| a | b |). Indent bullets by two spaces to nest "
+            "them. Use this whenever the user asks you to make, write, build or add something "
+            "in Notion — write the full content, not a summary."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Page title."},
+                "markdown": {"type": "string", "description": "Full page body as markdown."},
+                "parent_page_id": {"type": "string", "description": "Optional page id to create the page under. Omit to create it at the workspace root."},
+                "database_id": {"type": "string", "description": "Optional database id to add the page as a row in."},
+                "icon": {"type": "string", "description": "Optional single emoji icon, e.g. 📊"},
+            },
+            "required": ["title"],
+        },
+    },
+}
+TOOL_SCHEMAS["notion_append"] = {
+    "type": "function",
+    "function": {
+        "name": "notion_append",
+        "description": "Append markdown content (same syntax as notion_create_page) to the end of an existing Notion page.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "page_id": {"type": "string", "description": "Page id from notion_search."},
+                "markdown": {"type": "string", "description": "Content to add."},
+            },
+            "required": ["page_id", "markdown"],
+        },
+    },
+}
+TOOL_SCHEMAS["notion_create_database"] = {
+    "type": "function",
+    "function": {
+        "name": "notion_create_database",
+        "description": (
+            "Create a real Notion database under a page, with typed columns and its rows. "
+            "Use this for trackers, logs, inventories or any table the user wants in Notion."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Database title."},
+                "parent_page_id": {"type": "string", "description": "Page id the database lives under (from notion_search)."},
+                "properties": {
+                    "type": "array",
+                    "description": "Columns. Each: {name, type, options}. type is select, multi_select, number, date, checkbox, url, email or rich_text.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "type": {"type": "string"},
+                            "options": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["name"],
+                    },
+                },
+                "rows": {
+                    "type": "array",
+                    "description": "Rows as objects keyed by column name. The title column is Name.",
+                    "items": {"type": "object"},
+                },
+            },
+            "required": ["title", "parent_page_id"],
+        },
+    },
+}
+NOTION_TOOL_NAMES = [
+    "notion_search", "notion_read", "notion_create_page", "notion_append", "notion_create_database",
+]
+
+# Jira: read the workspace's projects and issues, then act on them for real.
+TOOL_SCHEMAS["jira_projects"] = {
+    "type": "function",
+    "function": {
+        "name": "jira_projects",
+        "description": "List the Jira projects this workspace's connection can see (key, name, type, url).",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+TOOL_SCHEMAS["jira_search"] = {
+    "type": "function",
+    "function": {
+        "name": "jira_search",
+        "description": "Search Jira issues with a JQL query (e.g. 'project = SAM1 AND status != Done ORDER BY updated DESC'). Returns key, summary, status, assignee, priority and url.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "jql": {"type": "string", "description": "JQL query. Empty = most recently updated issues."},
+                "limit": {"type": "integer", "description": "Max issues (1-50, default 20)."},
+            },
+        },
+    },
+}
+TOOL_SCHEMAS["jira_read"] = {
+    "type": "function",
+    "function": {
+        "name": "jira_read",
+        "description": "Read one Jira issue by key or id: summary, status, description, comments and the statuses it can move to.",
+        "parameters": {
+            "type": "object",
+            "properties": {"key": {"type": "string", "description": "Issue key (e.g. KAN-3) or id."}},
+            "required": ["key"],
+        },
+    },
+}
+TOOL_SCHEMAS["jira_create_issue"] = {
+    "type": "function",
+    "function": {
+        "name": "jira_create_issue",
+        "description": "Create a real Jira issue in a project. Use this whenever the user asks you to file, log or track something in Jira.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "project_key": {"type": "string", "description": "Project key from jira_projects, e.g. SAM1."},
+                "summary": {"type": "string", "description": "Issue title."},
+                "description": {"type": "string", "description": "Full description (plain text; newlines become paragraphs)."},
+                "issue_type": {"type": "string", "description": "Issue type name, e.g. Task, Bug, Story (default Task)."},
+                "priority": {"type": "string", "description": "Priority name, e.g. High — optional."},
+                "assignee": {"type": "string", "description": "Assignee accountId — optional."},
+                "labels": {"type": "array", "items": {"type": "string"}, "description": "Labels — optional."},
+            },
+            "required": ["project_key", "summary"],
+        },
+    },
+}
+TOOL_SCHEMAS["jira_comment"] = {
+    "type": "function",
+    "function": {
+        "name": "jira_comment",
+        "description": "Add a comment to an existing Jira issue.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Issue key or id."},
+                "body": {"type": "string", "description": "Comment text."},
+            },
+            "required": ["key", "body"],
+        },
+    },
+}
+TOOL_SCHEMAS["jira_transition"] = {
+    "type": "function",
+    "function": {
+        "name": "jira_transition",
+        "description": "Move a Jira issue to another status (e.g. 'In Progress', 'Done'). jira_read lists the names available for that issue.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Issue key or id."},
+                "status": {"type": "string", "description": "Target status name, exactly as jira_read reports it."},
+            },
+            "required": ["key", "status"],
+        },
+    },
+}
+JIRA_TOOL_NAMES = [
+    "jira_projects", "jira_search", "jira_read", "jira_create_issue", "jira_comment", "jira_transition",
+]
+
+# Confluence: search and read always; create/update report honestly when the
+# connection was granted read-only scopes.
+TOOL_SCHEMAS["confluence_search"] = {
+    "type": "function",
+    "function": {
+        "name": "confluence_search",
+        "description": "Search the workspace's connected Confluence pages with CQL (e.g. 'type=page AND title ~ \"plan\" ORDER BY lastmodified DESC'). Returns id, title, space, version and url.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "cql": {"type": "string", "description": "CQL query. Empty = most recently modified pages."},
+                "limit": {"type": "integer", "description": "Max pages (1-25, default 10)."},
+            },
+        },
+    },
+}
+TOOL_SCHEMAS["confluence_read"] = {
+    "type": "function",
+    "function": {
+        "name": "confluence_read",
+        "description": "Read a Confluence page's full body as text (headings, bullets, tables).",
+        "parameters": {
+            "type": "object",
+            "properties": {"page_id": {"type": "string", "description": "Page id from confluence_search."}},
+            "required": ["page_id"],
+        },
+    },
+}
+TOOL_SCHEMAS["confluence_create_page"] = {
+    "type": "function",
+    "function": {
+        "name": "confluence_create_page",
+        "description": "Create a Confluence page from markdown (headings, bullets, paragraphs). Needs a connection granted write:confluence-content.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "space_key": {"type": "string", "description": "Space key, e.g. SD."},
+                "title": {"type": "string", "description": "Page title."},
+                "markdown": {"type": "string", "description": "Page body as markdown."},
+                "parent_id": {"type": "string", "description": "Optional parent page id."},
+            },
+            "required": ["space_key", "title"],
+        },
+    },
+}
+CONFLUENCE_TOOL_NAMES = [
+    "confluence_search", "confluence_read", "confluence_create_page",
+]
+
 ALL_TOOL_NAMES = sorted(TOOL_SCHEMAS)
 
 
@@ -551,6 +902,396 @@ async def _drive_create(ctx: ToolContext, args: dict) -> dict:
         return {"error": str(exc)}
 
 
+async def _notion_search(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import notion
+
+    try:
+        results = await notion.search(
+            ctx.db, ctx.workspace_id, str(args.get("query") or ""), limit=args.get("limit") or 10
+        )
+    except notion.NotionNotConnected as exc:
+        return {"error": str(exc)}
+    return {"count": len(results), "results": results}
+
+
+async def _notion_read(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import notion
+
+    page_id = str(args.get("page_id") or "").strip()
+    if not page_id:
+        return {"error": "page_id is required (get it from notion_search)"}
+    try:
+        return await notion.read_page(ctx.db, ctx.workspace_id, page_id)
+    except notion.NotionNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+
+
+async def _notion_create_page(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import notion
+
+    title = str(args.get("title") or "").strip()
+    if not title:
+        return {"error": "title is required"}
+    try:
+        result = await notion.create_page(
+            ctx.db,
+            ctx.workspace_id,
+            title=title,
+            markdown=str(args.get("markdown") or ""),
+            parent_page_id=str(args.get("parent_page_id") or "").strip(),
+            database_id=str(args.get("database_id") or "").strip(),
+            icon=str(args.get("icon") or "").strip(),
+        )
+    except notion.NotionNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "notion.create_page")
+    return result
+
+
+async def _notion_append(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import notion
+
+    page_id = str(args.get("page_id") or "").strip()
+    markdown = str(args.get("markdown") or "")
+    if not page_id or not markdown.strip():
+        return {"error": "page_id and markdown are required"}
+    try:
+        result = await notion.append_content(ctx.db, ctx.workspace_id, page_id, markdown)
+    except notion.NotionNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except ValueError as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "notion.append")
+    return result
+
+
+async def _notion_create_database(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import notion
+
+    title = str(args.get("title") or "").strip()
+    parent_page_id = str(args.get("parent_page_id") or "").strip()
+    if not title:
+        return {"error": "title is required"}
+    if not parent_page_id:
+        return {"error": "parent_page_id is required — search Notion for the page the database belongs under"}
+    columns = {}
+    for col in args.get("properties") or []:
+        if isinstance(col, dict) and str(col.get("name") or "").strip():
+            columns[str(col["name"]).strip()] = {
+                "type": str(col.get("type") or "rich_text"),
+                "options": col.get("options") or [],
+            }
+    rows = [r for r in (args.get("rows") or []) if isinstance(r, dict)]
+    try:
+        result = await notion.create_database(
+            ctx.db, ctx.workspace_id,
+            title=title, parent_page_id=parent_page_id, properties=columns, rows=rows,
+        )
+    except notion.NotionNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "notion.create_database")
+    return result
+
+
+async def _jira_projects(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import jira
+
+    try:
+        projects = await jira.list_projects(ctx.db, ctx.workspace_id)
+    except jira.JiraNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    return {"count": len(projects), "projects": projects}
+
+
+async def _jira_search(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import jira
+
+    try:
+        return await jira.search_issues(
+            ctx.db, ctx.workspace_id, str(args.get("jql") or ""), limit=args.get("limit") or 20
+        )
+    except jira.JiraNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+
+
+async def _jira_read(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import jira
+
+    key = str(args.get("key") or "").strip()
+    if not key:
+        return {"error": "key is required (e.g. KAN-3, from jira_search)"}
+    try:
+        return await jira.get_issue(ctx.db, ctx.workspace_id, key)
+    except jira.JiraNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+
+
+async def _jira_create_issue(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import jira
+
+    project_key = str(args.get("project_key") or "").strip()
+    summary = str(args.get("summary") or "").strip()
+    if not project_key or not summary:
+        return {"error": "project_key and summary are required"}
+    labels = [str(x) for x in (args.get("labels") or []) if str(x).strip()]
+    try:
+        result = await jira.create_issue(
+            ctx.db, ctx.workspace_id,
+            project_key=project_key, summary=summary,
+            issue_type=str(args.get("issue_type") or "Task"),
+            description=str(args.get("description") or ""),
+            priority=str(args.get("priority") or ""),
+            assignee=str(args.get("assignee") or ""),
+            labels=labels,
+        )
+    except jira.JiraNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "jira.create_issue")
+    return result
+
+
+async def _jira_comment(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import jira
+
+    key = str(args.get("key") or "").strip()
+    body = str(args.get("body") or "").strip()
+    if not key or not body:
+        return {"error": "key and body are required"}
+    try:
+        result = await jira.add_comment(ctx.db, ctx.workspace_id, key, body)
+    except jira.JiraNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "jira.comment")
+    return result
+
+
+async def _jira_transition(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import jira
+
+    key = str(args.get("key") or "").strip()
+    status = str(args.get("status") or "").strip()
+    if not key or not status:
+        return {"error": "key and status are required"}
+    try:
+        result = await jira.transition_issue(ctx.db, ctx.workspace_id, key, status)
+    except jira.JiraNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except ValueError as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "jira.transition")
+    return result
+
+
+async def _confluence_search(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import confluence
+
+    try:
+        return await confluence.search_pages(
+            ctx.db, ctx.workspace_id, str(args.get("cql") or ""), limit=args.get("limit") or 10
+        )
+    except confluence.ConfluenceNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+
+
+async def _confluence_read(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import confluence
+
+    page_id = str(args.get("page_id") or "").strip()
+    if not page_id:
+        return {"error": "page_id is required (get it from confluence_search)"}
+    try:
+        return await confluence.read_page(ctx.db, ctx.workspace_id, page_id)
+    except confluence.ConfluenceNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+
+
+async def _confluence_create_page(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import confluence
+
+    space_key = str(args.get("space_key") or "").strip()
+    title = str(args.get("title") or "").strip()
+    if not space_key or not title:
+        return {"error": "space_key and title are required"}
+    try:
+        result = await confluence.create_page(
+            ctx.db, ctx.workspace_id,
+            space_key=space_key, title=title,
+            markdown=str(args.get("markdown") or ""),
+            parent_id=str(args.get("parent_id") or "").strip(),
+        )
+    except confluence.ConfluenceNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "confluence.create_page")
+    return result
+
+
+async def _calendar_list(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import google_calendar
+
+    try:
+        return await google_calendar.list_calendars(ctx.db, ctx.workspace_id)
+    except google_calendar.CalendarNotConnected as exc:
+        return {"error": str(exc)}
+
+
+async def _calendar_events(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import google_calendar
+
+    try:
+        return await google_calendar.list_events(
+            ctx.db, ctx.workspace_id,
+            time_min=str(args.get("time_min") or ""),
+            time_max=str(args.get("time_max") or ""),
+            query=str(args.get("query") or ""),
+            calendar_id=str(args.get("calendar_id") or "primary"),
+            limit=args.get("limit") or 20,
+        )
+    except google_calendar.CalendarNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except (RuntimeError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
+async def _calendar_read(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import google_calendar
+
+    event_id = str(args.get("event_id") or "").strip()
+    if not event_id:
+        return {"error": "event_id is required (get it from calendar_events)"}
+    try:
+        return await google_calendar.read_event(
+            ctx.db, ctx.workspace_id, event_id,
+            calendar_id=str(args.get("calendar_id") or "primary"),
+        )
+    except google_calendar.CalendarNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+
+
+async def _calendar_create_event(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import google_calendar
+
+    summary = str(args.get("summary") or "").strip()
+    start = str(args.get("start") or "").strip()
+    if not summary or not start:
+        return {"error": "summary and start are required"}
+    attendees = args.get("attendees") or []
+    if not isinstance(attendees, list):
+        attendees = [str(attendees)]
+    try:
+        result = await google_calendar.create_event(
+            ctx.db, ctx.workspace_id,
+            summary=summary, start=start, end=str(args.get("end") or ""),
+            description=str(args.get("description") or ""),
+            location=str(args.get("location") or ""),
+            attendees=[str(a) for a in attendees],
+            calendar_id=str(args.get("calendar_id") or "primary"),
+        )
+    except google_calendar.CalendarNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except (RuntimeError, ValueError) as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "calendar.create_event")
+    return result
+
+
+async def _calendar_update_event(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import google_calendar
+
+    event_id = str(args.get("event_id") or "").strip()
+    if not event_id:
+        return {"error": "event_id is required (get it from calendar_events)"}
+    try:
+        result = await google_calendar.update_event(
+            ctx.db, ctx.workspace_id, event_id,
+            calendar_id=str(args.get("calendar_id") or "primary"),
+            summary=str(args.get("summary") or ""),
+            start=str(args.get("start") or ""),
+            end=str(args.get("end") or ""),
+            description=str(args.get("description") or ""),
+            location=str(args.get("location") or ""),
+        )
+    except google_calendar.CalendarNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except (RuntimeError, ValueError) as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "calendar.update_event")
+    return result
+
+
+async def _calendar_delete_event(ctx: ToolContext, args: dict) -> dict:
+    from app.integrations import google_calendar
+
+    event_id = str(args.get("event_id") or "").strip()
+    if not event_id:
+        return {"error": "event_id is required (get it from calendar_events)"}
+    calendar_id = str(args.get("calendar_id") or "primary")
+    if not bool(args.get("confirmed")):
+        # Deleting cannot be undone: ask once, delete only when repeated.
+        return {
+            "status": "confirmation_required",
+            "event_id": event_id,
+            "ask": "Deleting this event cannot be undone. Ask the user to confirm, then call calendar_delete_event again with confirmed=true.",
+        }
+    try:
+        result = await google_calendar.delete_event(
+            ctx.db, ctx.workspace_id, event_id, calendar_id=calendar_id
+        )
+    except google_calendar.CalendarNotConnected as exc:
+        return {"error": str(exc)}
+    except PermissionError as exc:
+        return {"error": str(exc)}
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+    await _record(ctx, "calendar.delete_event")
+    return result
+
+
 async def _update_task_status(ctx: ToolContext, args: dict) -> dict:
     try:
         task_id = uuid.UUID(str(args.get("task_id") or ""))
@@ -704,6 +1445,26 @@ _HANDLERS.update({
     "drive_search": _drive_search,
     "drive_read": _drive_read,
     "drive_create": _drive_create,
+    "calendar_list": _calendar_list,
+    "calendar_events": _calendar_events,
+    "calendar_read": _calendar_read,
+    "calendar_create_event": _calendar_create_event,
+    "calendar_update_event": _calendar_update_event,
+    "calendar_delete_event": _calendar_delete_event,
+    "notion_search": _notion_search,
+    "notion_read": _notion_read,
+    "notion_create_page": _notion_create_page,
+    "notion_append": _notion_append,
+    "notion_create_database": _notion_create_database,
+    "jira_projects": _jira_projects,
+    "jira_search": _jira_search,
+    "jira_read": _jira_read,
+    "jira_create_issue": _jira_create_issue,
+    "jira_comment": _jira_comment,
+    "jira_transition": _jira_transition,
+    "confluence_search": _confluence_search,
+    "confluence_read": _confluence_read,
+    "confluence_create_page": _confluence_create_page,
     "browser_navigate": _browser_navigate,
     "browser_read": _browser_read,
     "browser_click": _browser_click,

@@ -100,3 +100,13 @@ class RelationshipOut(BaseModel):
     target: uuid.UUID
     relation: str
     description: str
+
+
+class PolicyChatTurn(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(max_length=20000)
+
+
+class PolicyChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    history: list[PolicyChatTurn] = Field(default_factory=list, max_length=20)

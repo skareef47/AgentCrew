@@ -58,6 +58,7 @@ def _message_event(action: str, message: Message) -> dict:
         "author_id": str(message.author_id),
         "parent_id": str(message.parent_id) if message.parent_id else None,
         "body": message.body,
+        "swarm_run_id": str(message.swarm_run_id) if message.swarm_run_id else None,
         "created_at": message.created_at.isoformat() if message.created_at else None,
     }
 

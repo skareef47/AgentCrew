@@ -469,21 +469,28 @@ async def route_human_message(
             agents.append(agent)
             selected_ids.add(agent.id)
     if re.search(r"@everyone\b", body, re.I) and len(agents) >= 2:
-        swarm = SwarmRun(
-            workspace_id=workspace_id,
-            conversation_id=conversation_id,
-            goal=body,
-            strategy="team",
-            status=SwarmRunStatus.QUEUED,
-            agent_ids=[str(a.id) for a in agents],
-            created_by_id=actor_id,
-        )
-        db.add(swarm)
-        await db.flush()
-        await record_activity(db, workspace_id, actor_id, "swarm.created", "swarm_run", swarm.id)
-        await db.commit()
-        await enqueue_swarm_run(swarm.id)
-        return []
+        # "Open/create one file" is a single action, not teamwork: a swarm
+        # would plan steps, search, and explain. One agent does it directly and
+        # the backend attaches the file, so the file just appears.
+        from app.agents.engine import is_single_agent_file_request
+
+        if not is_single_agent_file_request(body):
+            swarm = SwarmRun(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                goal=body,
+                strategy="team",
+                status=SwarmRunStatus.QUEUED,
+                agent_ids=[str(a.id) for a in agents],
+                created_by_id=actor_id,
+            )
+            db.add(swarm)
+            await db.flush()
+            await record_activity(db, workspace_id, actor_id, "swarm.created", "swarm_run", swarm.id)
+            await db.commit()
+            await enqueue_swarm_run(swarm.id)
+            return []
+        agents = agents[:1]
     runs: list[AgentRun] = []
     for agent in agents:
         run = AgentRun(

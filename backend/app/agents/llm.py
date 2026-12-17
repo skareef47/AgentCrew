@@ -210,3 +210,21 @@ def llm_configured(provider: str = "", model: str = "") -> bool:
     if _fake_client is not None:
         return True
     return resolve_llm_config(provider, model).configured
+
+
+def resolve_subchat_config(model: str = "") -> LLMConfig:
+    """The assistant chat's own provider (xAI Grok), separate from agents."""
+    settings = get_settings()
+    return LLMConfig(
+        provider=settings.subchat_llm_provider,
+        base_url=settings.subchat_llm_base_url.rstrip("/"),
+        api_key=settings.subchat_llm_api_key,
+        model=(model or "").strip() or settings.subchat_llm_model,
+        timeout=settings.subchat_llm_timeout_seconds,
+    )
+
+
+def get_subchat_client(model: str = "") -> OpenAICompatibleClient | FakeLLMClient:
+    if _fake_client is not None:
+        return _fake_client
+    return OpenAICompatibleClient(resolve_subchat_config(model))

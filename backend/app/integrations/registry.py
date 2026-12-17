@@ -110,8 +110,15 @@ GOOGLE = dict(
 
 _register(Provider(
     slug="gmail", name="Gmail", category="email",
-    description="Read and search workspace email for context and triage.",
-    scopes=("https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/userinfo.email"),
+    description="Read, search, draft and send workspace email for context and triage.",
+    # gmail.modify covers read + drafts + label changes; gmail.send delivers.
+    # gmail.readonly stays so a read-only grant remains a valid connection.
+    scopes=(
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.modify",
+        "https://www.googleapis.com/auth/gmail.send",
+        "https://www.googleapis.com/auth/userinfo.email",
+    ),
     probe_description="Google userinfo + Gmail profile",
     **GOOGLE,
 ))
@@ -133,8 +140,14 @@ _register(Provider(
 
 _register(Provider(
     slug="google_calendar", name="Google Calendar", category="calendar",
-    description="Sync calendars so meetings can drive agent workflows.",
-    scopes=("https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/userinfo.email"),
+    description="Read calendars and let agents schedule, edit and delete events.",
+    # calendar.readonly reads; calendar.events changes events in the user's
+    # calendars without granting full calendar settings access.
+    scopes=(
+        "https://www.googleapis.com/auth/calendar.readonly",
+        "https://www.googleapis.com/auth/calendar.events",
+        "https://www.googleapis.com/auth/userinfo.email",
+    ),
     probe_description="Google userinfo + Calendar primary",
     **GOOGLE,
 ))
@@ -171,7 +184,13 @@ _register(Provider(
 _register(Provider(
     slug="teams", name="Microsoft Teams", category="chat",
     description="Read Teams channels and post agent updates.",
-    scopes=("offline_access", "User.Read", "Team.ReadBasic.All", "Channel.ReadBasic.All"),
+    # Reading channel messages needs ChannelMessage.Read.All; posting needs
+    # ChannelMessage.Send (admin consent is required for both in Entra).
+    scopes=(
+        "offline_access", "User.Read",
+        "Team.ReadBasic.All", "Channel.ReadBasic.All",
+        "ChannelMessage.Read.All", "ChannelMessage.Send",
+    ),
     probe_description="Microsoft Graph /me + joinedTeams",
     **MICROSOFT,
 ))
@@ -198,8 +217,16 @@ _register(Provider(
 
 _register(Provider(
     slug="confluence", name="Confluence", category="docs",
-    description="Ingest Confluence pages into the Company Brain.",
-    scopes=("read:confluence-content.all", "read:confluence-space.summary", "offline_access"),
+    description="Read, search and write Confluence pages for agents and the Company Brain.",
+    scopes=(
+        "read:confluence-content.all",
+        "read:confluence-content.summary",
+        "read:confluence-space.summary",
+        "read:confluence-user",
+        "search:confluence",
+        "write:confluence-content",
+        "offline_access",
+    ),
     probe_description="Atlassian accessible-resources",
     **ATLASSIAN,
 ))
@@ -357,7 +384,17 @@ def oauth_configured(provider: Provider) -> bool:
 
 def redirect_uri(provider: Provider) -> str:
     base = (get_settings().integrations_redirect_base_url or "").rstrip("/")
+    # A provider may register a redirect URI that does not follow this
+    # server's own callback pattern (Notion's app page fixes one exact URL).
+    override = (getattr(get_settings(), f"{provider.slug}_redirect_uri", "") or "").strip()
+    if override:
+        return override
     return f"{base}/api/v1/integrations/oauth/{provider.slug}/callback"
+
+
+def redirect_uri_override_env(provider: Provider) -> str:
+    """Name of the optional redirect-URI env var for this provider."""
+    return f"{provider.slug.upper()}_REDIRECT_URI"
 
 
 def missing_configuration(provider: Provider) -> list[str]:

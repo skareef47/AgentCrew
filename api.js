@@ -106,7 +106,7 @@
     // Workspaces
     listWorkspaces: function () { return request('GET', '/workspaces'); },
     createWorkspace: function (name) { return request('POST', '/workspaces', { body: { name: name } }); },
-    getWorkspace: function (id) { return request('GET', '/workspaces/' + id); },
+    getWorkspaceById: function (id) { return request('GET', '/workspaces/' + id); },
     listMembers: function (ws) { return request('GET', '/workspaces/' + ws + '/members'); },
     listActivity: function (ws, limit) { return request('GET', '/workspaces/' + ws + '/activity' + qs({ limit: limit })); },
 
@@ -179,18 +179,33 @@
       if (meta && meta.title) fd.append('title', meta.title);
       if (meta && meta.folder) fd.append('folder', meta.folder);
       if (meta && meta.tags) fd.append('tags', meta.tags.join(','));
+      if (meta && meta.scope) fd.append('scope', meta.scope);
       return request('POST', '/workspaces/' + ws + '/documents', { body: fd, formData: true });
     },
     createTextDocument: function (ws, payload) { return request('POST', '/workspaces/' + ws + '/documents/text', { body: payload }); },
+    deleteDocument: function (ws, id) { return request('DELETE', '/workspaces/' + ws + '/documents/' + id); },
     brainStatus: function (ws) { return request('GET', '/workspaces/' + ws + '/brain/status'); },
     brainGraph: function (ws, limit) { return request('GET', '/workspaces/' + ws + '/brain/graph' + qs({ limit: limit })); },
     brainSearch: function (ws, q, mode) { return request('GET', '/workspaces/' + ws + '/brain/search' + qs({ q: q, mode: mode })); },
+    // Company-policy store + assistant chat (its own Brain scope).
+    listPolicyDocuments: function (ws) { return request('GET', '/workspaces/' + ws + '/brain/policy/documents'); },
+    policyChat: function (ws, message, history) {
+      return request('POST', '/workspaces/' + ws + '/brain/policy/chat', { body: { message: message, history: history || [] } });
+    },
 
     // Analytics + automations + integrations (status reads)
     analyticsOverview: function (ws, params) { return request('GET', '/workspaces/' + ws + '/analytics/overview' + qs(params)); },
     automationStatus: function (ws) { return request('GET', '/workspaces/' + ws + '/automations/status'); },
     listIntegrations: function (ws) { return request('GET', '/workspaces/' + ws + '/integrations'); },
     integrationProviders: function () { return request('GET', '/integrations/providers'); },
+    startOAuth: function (ws, provider, frontendRedirect) {
+      return request('POST', '/workspaces/' + ws + '/integrations/oauth/' + provider + '/start', {
+        frontend_redirect: frontendRedirect || '',
+      });
+    },
+    deleteIntegration: function (ws, integrationId) {
+      return request('DELETE', '/workspaces/' + ws + '/integrations/' + integrationId);
+    },
 
     // Users (names for authorship display). Best-effort via members list.
   };

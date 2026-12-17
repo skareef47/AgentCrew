@@ -56,6 +56,17 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = ""
     llm_timeout_seconds: float = 60.0
+    # The assistant chat (company-policy chatbot) uses xAI's Grok API, which is
+    # OpenAI-compatible. Leave these empty -> the chat reports "not configured"
+    # honestly; retrieval and uploads still work. SUBCHAT_LLM_API_KEY lives only
+    # in .env and is never sent to the frontend.
+    subchat_llm_provider: str = "xai"
+    subchat_llm_base_url: str = "https://api.x.ai/v1"
+    subchat_llm_api_key: str = ""
+    subchat_llm_model: str = "grok-4"
+    subchat_llm_timeout_seconds: float = 60.0
+    # How many retrieved passages the assistant may ground one answer in.
+    subchat_max_context_chunks: int = 8
     # Agent execution: "inline" (dev/tests, asyncio task in-process) or
     # "arq" (durable jobs on Redis via app.workers). Run rows are persisted
     # either way, so queued work is never lost.
@@ -117,6 +128,9 @@ class Settings(BaseSettings):
     # of the environment variables still needed.
     google_client_id: str = ""
     google_client_secret: str = ""
+    # IANA zone used to interpret calendar tool times that carry no offset
+    # (e.g. "2026-12-18 15:00"). Empty = the server's local zone.
+    calendar_timezone: str = ""
     slack_client_id: str = ""
     slack_client_secret: str = ""
     github_client_id: str = ""
@@ -127,6 +141,10 @@ class Settings(BaseSettings):
     microsoft_tenant_id: str = ""
     notion_client_id: str = ""
     notion_client_secret: str = ""
+    # Notion's OAuth app page lists its own redirect URI; when that differs
+    # from {INTEGRATIONS_REDIRECT_BASE_URL}/api/v1/integrations/oauth/notion/callback
+    # (e.g. a tunnel or a hosted domain), set it here exactly as registered.
+    notion_redirect_uri: str = ""
     atlassian_client_id: str = ""
     atlassian_client_secret: str = ""
     linear_client_id: str = ""

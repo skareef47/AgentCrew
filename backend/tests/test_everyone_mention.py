@@ -141,3 +141,68 @@ async def test_invalid_everyone_scope_rejected(client):
         json={"body": "@everyone hi", "everyone_scope": "bogus"},
     )
     assert r.status_code == 422, r.text
+
+
+@pytest.mark.asyncio
+async def test_everyone_open_excel_runs_one_agent_directly(client):
+    """"@everyone open the excel" is one action, not teamwork: no swarm is
+    planned, one agent runs directly and the file is attached to its reply."""
+    ws = await make_workspace(client)
+    await make_agent(client, ws["id"], name="Alpha")
+    await make_agent(client, ws["id"], name="Beta")
+    channel = await make_channel(client, ws["id"])
+
+    set_fake_llm_client(FakeLLMClient([result("Here is your blank Excel sheet:")]))
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages",
+        json={"body": "@everyone open the excel", "everyone_scope": "agents"},
+    )
+    assert r.status_code == 201, r.text
+
+    runs = await _wait_runs(client, ws["id"], 1)
+    assert [i["kind"] for i in runs] == ["direct"]
+    swarms = await client.get(f"/api/v1/workspaces/{ws['id']}/swarms")
+    assert swarms.json() == []
+
+    msgs = await client.get(f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages")
+    files = [a for m in msgs.json() for a in (m.get("attachments") or [])]
+    assert files and files[0]["kind"] == "xlsx", files
+
+
+@pytest.mark.asyncio
+async def test_team_reply_is_attributed_to_the_team(client):
+    """The team's final answer is posted by the lead agent's user but carries
+    the swarm run, so the UI shows Team instead of one member."""
+    import json as _json
+
+    ws = await make_workspace(client)
+    await make_agent(client, ws["id"], name="Alpha", description="Outlines.")
+    await make_agent(client, ws["id"], name="Beta", description="Writes.")
+    channel = await make_channel(client, ws["id"])
+
+    plan = _json.dumps({"steps": [
+        {"agent_slug": "alpha", "title": "Outline", "instructions": "Make the outline."},
+        {"agent_slug": "beta", "title": "Write", "instructions": "Write it fully."},
+    ]})
+    set_fake_llm_client(FakeLLMClient([result(plan), result("OUTLINE"), result("DRAFT"), result("I have completed the task.")]))
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages",
+        json={"body": "@everyone write a summary", "everyone_scope": "both"},
+    )
+    assert r.status_code == 201, r.text
+
+    deadline = asyncio.get_event_loop().time() + 15.0
+    msg = None
+    while asyncio.get_event_loop().time() < deadline:
+        msgs = await client.get(f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages")
+        my = [m for m in msgs.json() if "completed the task" in (m.get("body") or "")]
+        if my:
+            msg = my[0]
+            break
+        await asyncio.sleep(0.1)
+    assert msg is not None, "team synthesis reply was not posted"
+    assert msg["swarm_run_id"], msg
+    # Step notes are not posted as chat messages at all.
+    msgs = await client.get(f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages")
+    bodies = [m.get("body") for m in msgs.json()]
+    assert "OUTLINE" not in bodies and "DRAFT" not in bodies

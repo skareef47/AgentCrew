@@ -124,6 +124,12 @@ class Message(Base, TimestampMixin):
     attachments: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     # User ids mentioned in this message, for notification fan-out.
     mentions: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # The team (swarm) run that wrote this message, when it was a team's final
+    # answer: the reply is the team's, not the lead agent's alone, so the UI
+    # attributes it to the Team instead of one member.
+    swarm_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("swarm_runs.id", ondelete="SET NULL"), nullable=True
+    )
     voice_duration_seconds: Mapped[int | None] = mapped_column(nullable=True)
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")

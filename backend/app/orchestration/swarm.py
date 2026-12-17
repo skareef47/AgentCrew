@@ -97,6 +97,15 @@ async def _broadcast_swarm_step(
     await presence.publish_event(str(swarm.workspace_id), event)
 
 
+def _user_request(goal: str) -> str:
+    """The user's words from a swarm goal (the whole goal is the message body)."""
+    import re
+
+    t = re.sub(r"@[\w.-]+", " ", goal or "")
+    t = re.sub(r"\s+", " ", t).strip()
+    return t or (goal or "").strip()
+
+
 def _parse_plan(text: str, valid_slugs: set[str], max_steps: int) -> list[dict]:
     """Validate planner output. Raises ValueError with a human-readable reason."""
     cleaned = text.strip()
@@ -216,7 +225,9 @@ async def execute_swarm_run(db: AsyncSession, swarm_run_id: uuid.UUID) -> SwarmR
     for task in task_rows:
         agent = agents_by_slug[[s for s in agents if s.id == task.agent_id][0].slug]
         prompt_parts = [
-            f"Swarm goal: {swarm.goal}",
+            # The panel shows this first line: the user's request alone, not
+            # the planner's step brief (that is only for the agent).
+            f"Swarm goal: {_user_request(swarm.goal)}\n",
             f"Your step ({task.order_index + 1}): {task.title}",
             task.instructions,
         ]

@@ -24,7 +24,7 @@ from app.company_brain.storage import get_storage
 from app.core.config import get_settings
 from app.database.base import utcnow
 from app.database.session import get_session_factory
-from app.models.knowledge import Document, DocumentChunk, DocumentStatus
+from app.models.knowledge import BrainScope, Document, DocumentChunk, DocumentStatus
 
 
 def sha256_of(data: bytes) -> str:
@@ -67,12 +67,33 @@ async def process_document(db: AsyncSession, document_id: uuid.UUID) -> Document
     try:
         extracted = extract(document.original_filename, document.mime_type, data)
     except Exception as exc:
+        if document.scope == BrainScope.POLICY:
+            # The policy store accepts any non-video file: a format we cannot
+            # parse is still stored, listable and downloadable, and keeps its
+            # filename searchable. Only the text index is missing.
+            document.status = DocumentStatus.READY
+            document.processed_at = utcnow()
+            document.error = (
+                "Stored, but no text could be extracted from this format, so it is "
+                "not searchable by content: "
+                + (getattr(exc, "message", None) or f"{type(exc).__name__}: {exc}")
+            )
+            await db.commit()
+            await db.refresh(document)
+            return document
         document.status = DocumentStatus.FAILED
         document.error = getattr(exc, "message", None) or f"{type(exc).__name__}: {exc}"
         await db.commit()
         return document
 
     if not extracted.text.strip():
+        if document.scope == BrainScope.POLICY:
+            document.status = DocumentStatus.READY
+            document.processed_at = utcnow()
+            document.error = "Stored, but no readable text was found, so it is not searchable by content."
+            await db.commit()
+            await db.refresh(document)
+            return document
         document.status = DocumentStatus.FAILED
         document.error = (
             "No readable text found in this file. Scanned/image-only PDFs need OCR, "

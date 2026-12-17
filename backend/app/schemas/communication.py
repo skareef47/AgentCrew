@@ -140,6 +140,7 @@ class MessageOut(BaseModel):
     pinned_by_id: uuid.UUID | None
     attachments: list
     mentions: list
+    swarm_run_id: uuid.UUID | None = None
     voice_duration_seconds: int | None
     created_at: datetime
     updated_at: datetime

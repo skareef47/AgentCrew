@@ -11,6 +11,7 @@ reason, never silently "succeeded".
 """
 from __future__ import annotations
 
+import re
 import time
 import uuid
 
@@ -35,6 +36,62 @@ from app.websockets.manager import manager as ws_manager
 # request), so a stray word like "spreadsheet" in an agent's notes can never
 # decide which file type the team delivers.
 SWARM_SYNTHESIS_MARKER = "\n\nCombine the following agent results into one clear final answer:\n\n"
+
+# A finished task run should say what happened, not explain it. The prompt asks
+# for one line; this catches a model that still answers at length. Applied
+# only to task runs (team synthesis, team steps, handoffs), never to ordinary
+# chat, and only to a success whose text is long.
+TERSE_REPLY_MAX_CHARS = 240
+TERSE_RUN_KINDS = ("swarm_synthesis", "swarm_step", "handoff")
+
+
+def _terse_completion(text: str, succeeded: bool) -> str:
+    """Cut a long success reply down to its first sentence(s)."""
+    if not succeeded:
+        return text
+    t = (text or "").strip()
+    if len(t) <= TERSE_REPLY_MAX_CHARS:
+        return text
+    first = t.split("\n", 1)[0].strip()
+    if len(first) <= TERSE_REPLY_MAX_CHARS:
+        return first
+    cut = first[:TERSE_REPLY_MAX_CHARS]
+    period = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    if period > 40:
+        return cut[: period + 1]
+    return cut.rsplit(" ", 1)[0] + "…"
+
+
+_SINGLE_AGENT_FILE_RE = re.compile(
+    r"\b(open|create|make|build|generate|give|send)\b.{0,30}?"
+    r"\b(excel|ecel|exel|excell|spreadsheet|spredsheet|xlsx|csv|pptx|powerpoint|deck|docx|word doc)\b"
+    r"|\b(blank|empty)\s+(excel|sheet|spreadsheet|workbook)\b",
+    re.I,
+)
+
+
+def is_single_agent_file_request(body: str) -> bool:
+    """"@everyone open the excel" is a file request, not teamwork.
+
+    Opening/making one file is one agent's job (the backend builds the file
+    from its reply). A request that also asks for real content or research
+    ("fill with synthetic data", "search ... then ...") still goes to the
+    team, so only a bare file request matches.
+    """
+    t = (body or "").strip()
+    if not t or not _SINGLE_AGENT_FILE_RE.search(t):
+        return False
+    rest = re.sub(r"@[\w.-]+", " ", t)
+    rest = _SINGLE_AGENT_FILE_RE.sub(" ", rest)
+    rest = re.sub(
+        r"\b(please|pls|can|could|you|all|everyone|team|agents|now|just|the|a|an|"
+        r"me|it|that|this|file|sheet|in|to|for|of|and|with|open|create|make)\b",
+        " ",
+        rest,
+        flags=re.I,
+    )
+    # A few leftover words are still "open it"; a whole request is not.
+    return len([w for w in rest.split() if re.search(r"[a-z0-9]", w, re.I)]) <= 3
 
 
 async def _recent_history(db: AsyncSession, conversation_id: uuid.UUID, limit: int = 10) -> list[ChatMessage]:
@@ -103,6 +160,9 @@ async def _post_reply(
         body=text,
         mentions=[],
         attachments=attachments or [],
+        # A team's final answer belongs to the team, not to the lead agent
+        # whose system user posts it.
+        swarm_run_id=run.swarm_run_id if run.kind == "swarm_synthesis" else None,
     )
     db.add(message)
     await db.flush()
@@ -233,6 +293,7 @@ async def _broadcast_run(db: AsyncSession, run: AgentRun, message: Message | Non
                 "parent_id": str(message.parent_id) if message.parent_id else None,
                 "body": message.body,
                 "attachments": message.attachments or [],
+                "swarm_run_id": str(message.swarm_run_id) if message.swarm_run_id else None,
                 "created_at": message.created_at.isoformat() if message.created_at else None,
             }
         )
@@ -296,6 +357,10 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
         COMPUTER_TOOL_NAMES as _COMPUTER_TOOLS,
         DRIVE_TOOL_NAMES,
         MAIL_TOOL_NAMES,
+        NOTION_TOOL_NAMES,
+        JIRA_TOOL_NAMES,
+        CONFLUENCE_TOOL_NAMES,
+        CALENDAR_TOOL_NAMES,
     )
     offered_tools = list(dict.fromkeys(agent_tool_names + _COMPUTER_TOOLS))
     # Handoff is available to every agent in a conversation: it can pass the
@@ -329,14 +394,18 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     system_prompt = agent.system_prompt or f"You are {agent.name}, a helpful AI agent in a workspace chat."
     # Mail tools appear only when the workspace really has a connected
     # Outlook account, so the agent never promises mail access it lacks.
-    if await _integration_connected(db, run.workspace_id, "outlook"):
+    mail_connected = (
+        await _integration_connected(db, run.workspace_id, "outlook")
+        or await _integration_connected(db, run.workspace_id, "gmail")
+    )
+    if mail_connected:
         for name in MAIL_TOOL_NAMES:
             if name not in allowed_tools:
                 offered_tools.append(name)
                 allowed_tools.add(name)
         tools = tool_schemas_for(offered_tools)
         system_prompt += (
-            "\n\nYou can use the workspace's connected Outlook mailbox: mail_search(query, limit), "
+            "\n\nYou can use the workspace's connected mailbox: mail_search(query, limit), "
             "mail_read(message_id), mail_draft(to, subject, body, cc) and mail_send(draft_id). "
             "Search/read to gather context; create a draft for anything you want to send. "
             "NEVER send without the user's explicit request: mail_send first returns a "
@@ -354,6 +423,101 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
             "drive_read(file_id) and drive_create(name, content, mime_type, folder_id). "
             "Search/read to gather real document context; create a file when the user wants "
             "something saved in their Drive. Never claim a file exists unless a tool returned it.\n"
+        )
+    if await _integration_connected(db, run.workspace_id, "google_calendar"):
+        from app.integrations import google_calendar as _calendar
+
+        calendar_write = False
+        try:
+            calendar_write = await _calendar.can_write(db, run.workspace_id)
+        except Exception:
+            calendar_write = False
+        # Read tools are always offered; writing is only offered when the
+        # connected token actually carries an event-writing scope.
+        calendar_tools = [
+            n for n in CALENDAR_TOOL_NAMES
+            if calendar_write or n not in ("calendar_create_event", "calendar_update_event", "calendar_delete_event")
+        ]
+        for name in calendar_tools:
+            if name not in allowed_tools:
+                offered_tools.append(name)
+                allowed_tools.add(name)
+        tools = tool_schemas_for(offered_tools)
+        system_prompt += (
+            "\n\nYou can use the workspace's connected Google Calendar: calendar_list(), "
+            "calendar_events(time_min, time_max, query, calendar_id, limit), calendar_read(event_id) "
+            + (
+                "calendar_create_event(summary, start, end, description, location, attendees), "
+                "calendar_update_event(event_id, summary, start, end, description, location) and "
+                "calendar_delete_event(event_id, confirmed). "
+                "When the user asks to schedule, book or add something, actually create it and report the "
+                "returned event. Deleting is irreversible: calendar_delete_event first asks for confirmation, "
+                "so show that to the user and repeat it with confirmed=true only after they agree. "
+                if calendar_write else
+                ". This connection is READ-ONLY (calendar.readonly): do not claim you created or changed an "
+                "event. If the user wants one scheduled, say the Calendar connection needs write access "
+                "(reconnect Google Calendar in Integrations). "
+            )
+            + "Times look like 2026-12-18 15:00 (or a plain date for an all-day event). "
+            "Never claim an event exists unless a tool returned it.\n"
+        )
+    if await _integration_connected(db, run.workspace_id, "notion"):
+        for name in NOTION_TOOL_NAMES:
+            if name not in allowed_tools:
+                offered_tools.append(name)
+                allowed_tools.add(name)
+        tools = tool_schemas_for(offered_tools)
+        system_prompt += (
+            "\n\nYou can use the workspace's connected Notion: notion_search(query, limit), "
+            "notion_read(page_id), notion_create_page(title, markdown, parent_page_id, database_id, icon), "
+            "notion_append(page_id, markdown) and notion_create_database(title, parent_page_id, properties, rows). "
+            "When the user asks you to make, write, build or add something in Notion, actually create it with "
+            "notion_create_page (or notion_create_database for a table) and write the full content as markdown, "
+            "not a summary: headings, bullets, numbered steps, tables and code all become real Notion blocks. "
+            "Search first when you need an existing page to update or a parent id. Never claim a page exists "
+            "unless a tool returned its id and url.\n"
+        )
+    if await _integration_connected(db, run.workspace_id, "jira"):
+        for name in JIRA_TOOL_NAMES:
+            if name not in allowed_tools:
+                offered_tools.append(name)
+                allowed_tools.add(name)
+        tools = tool_schemas_for(offered_tools)
+        system_prompt += (
+            "\n\nYou can use the workspace's connected Jira: jira_projects(), jira_search(jql, limit), "
+            "jira_read(key), jira_create_issue(project_key, summary, description, issue_type, priority, "
+            "assignee, labels), jira_comment(key, body) and jira_transition(key, status). "
+            "When the user asks you to file, log, track or update something in Jira, actually do it with "
+            "jira_create_issue / jira_comment / jira_transition instead of describing it. Call "
+            "jira_projects first when you do not know the project key, and jira_read before changing an "
+            "issue's status so you use one of the status names it lists. Never claim an issue exists or "
+            "changed unless a tool returned it.\n"
+        )
+    if await _integration_connected(db, run.workspace_id, "confluence"):
+        for name in CONFLUENCE_TOOL_NAMES:
+            if name not in allowed_tools:
+                offered_tools.append(name)
+                allowed_tools.add(name)
+        tools = tool_schemas_for(offered_tools)
+        from app.integrations import confluence as _confluence
+
+        try:
+            can_write = await _confluence.can_write(db, run.workspace_id)
+        except Exception:
+            can_write = False
+        system_prompt += (
+            "\n\nYou can use the workspace's connected Confluence: confluence_search(cql, limit), "
+            "confluence_read(page_id) and confluence_create_page(space_key, title, markdown, parent_id). "
+            "Search and read to gather real document context. "
+            + (
+                "You may create pages when the user asks. "
+                if can_write
+                else "This connection is READ-ONLY (read and search scopes only): do not claim you "
+                "created or edited a Confluence page. If the user wants a page written, say the "
+                "connection needs the write:confluence-content scope, and offer to draft the content "
+                "here or put it in Notion instead. "
+            )
+            + "Never claim a page exists unless a tool returned its id and url.\n"
         )
     if handoff_catalog:
         system_prompt += (
@@ -430,21 +594,45 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
             "mono=minimal black-and-white; if the user named a theme, use theirs). "
             "6-10 slides: slide 1 = {\"type\":\"title\", ...}. Slide types: "
             '"section" (divider, title+subtitle), '
-            '"points" (2-4 key points, each {headline, detail, metric?} — headline max 90 chars, '
-            "detail ONE short sentence; metric only for a real number/figure), "
+            '"points" (4-8 key points, each {headline, detail, metric?} — headline max 90 chars, '
+            "detail ONE short sentence; metric only for a real number/figure. Use 7-8 points on the "
+            "main content slide when the topic has that much substance), "
             '"stats" (3-4 items {value, label} — only real numbers from the topic/data, never invented figures), '
             '"steps" (3-5 sequential steps {title, detail}), '
             '"compare" ({"left":{"title","items":[..up to 5 short]}, "right":{...}}), '
             '"table" ({"headers":[...], "rows":[[...]]} — only when tabular data genuinely fits), '
             '"quote" ({"text": "...", "attribution": "..."}). '
             "Every content slide needs a strong title that states its message, plus a \\u0022takeaway\\u0022 "
-            "(speaker note, 1-2 sentences what to actually say). Short, punchy, professional English."
+            "(speaker note, 1-2 sentences what to actually say). The deck must be substantive: at least "
+            "one content slide carries 7-8 real points about the topic — never filler or invented figures. "
+            "Short, punchy, professional English."
         )
     # Diagram / document / board outputs: the model answers with a short
     # sentence + ONE fenced JSON spec; the matching backend builder turns it
     # into a real downloadable file (svg/docx/xlsx workbook) attached to the
     # reply. Exactly one converter runs per prompt (most specific intent).
     _output_intent = outputs.detect_intent(_request_text) if _request_text else None
+    # Completion replies stay short. The work itself is visible in the chat
+    # (files, cursor over the sheet) and in the work board, so the reply must
+    # not narrate the steps again. A failed or partial result is still said
+    # plainly — this only trims success chatter.
+    if run.kind == "swarm_synthesis":
+        system_prompt += (
+            "\n\nFINAL ANSWER RULE: if every step succeeded and the deliverable is "
+            "attached, reply with ONE short line only ('I have completed the task.') "
+            "plus the file if one is required. Do NOT summarize the steps, do NOT list "
+            "which agent did what, do NOT repeat the content of the file. If a step "
+            "failed or part of the task could not be done, say that in one line instead, "
+            "naming what failed.\n"
+        )
+    elif run.kind in ("swarm_step", "handoff"):
+        system_prompt += (
+            "\n\nCOMPLETION RULE: when the task is done and the result is shown (a file "
+            "attached, a page opened, an action taken), reply with ONE short line, e.g. "
+            "'I have completed the task.' Do not narrate the steps you took, do not list "
+            "each tool you used, do not repeat the delivered content in chat. If something "
+            "failed or could not be done, say exactly that in one short line.\n"
+        )
     if _output_intent == "flowchart":
         system_prompt += (
             "\n\nThe user wants a FLOWCHART. Reply with a SHORT sentence, then ONE fenced ```json "
@@ -549,6 +737,15 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
             "CRITICAL: only include start/end dates if the user actually gave dates — otherwise leave "
             "them empty strings. Never invent deadlines. Owners only when known (else blank). "
             "3-5 phases, 3-6 tasks each, task titles are concrete deliverables."
+        )
+    # Terse rule last, so it wins over the format instructions above: what was
+    # done goes in one line, not in an explanation of it.
+    if run.kind in TERSE_RUN_KINDS:
+        system_prompt += (
+            "\n\nTERSE RULE (highest priority): do the task with your tools and then answer "
+            "in at most two short sentences. Never explain your plan, never list the tools "
+            "you used, never describe the steps or what you could do next. If it worked: "
+            "one line with the outcome. If it failed: one line naming what failed."
         )
     task_context = await _linked_task_context(db, run.linked_task_id)
     messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
@@ -714,6 +911,10 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
                 ))
             except Exception:
                 pass  # a failed screenshot store must never crash the run
+        # A task run says what happened, not why: cap a long success reply
+        # (the prompt asks for one line; this keeps a verbose model in check).
+        if run.kind in TERSE_RUN_KINDS:
+            reply_text = _terse_completion(reply_text, True)
         message = await _post_reply(db, run, agent, reply_text, attachments)
     await db.commit()
     await db.refresh(run)

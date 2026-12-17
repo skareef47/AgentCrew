@@ -109,7 +109,8 @@ async def test_mail_tools_require_a_connection(client, db_engine):
     async with factory() as db:
         ctx = ToolContext(db, uuid.UUID(ws["id"]), uuid.uuid4())
         out = json.loads(await execute_tool(ctx, "mail_search", '{"query": "invoice"}'))
-        assert "No connected Outlook account" in out["error"]
+        assert "No connected mailbox" in out["error"]
+        assert "Outlook or Gmail" in out["error"]
 
 
 @pytest.mark.asyncio
@@ -162,3 +163,127 @@ async def test_mail_permission_error_is_honest(client, db_engine):
         ctx = ToolContext(db, uuid.UUID(ws["id"]), uuid.uuid4())
         out = json.loads(await execute_tool(ctx, "mail_search", '{"query": "x"}'))
         assert "permission" in out["error"].lower()
+
+
+# ---------------- Gmail ----------------
+
+import base64
+
+
+def gmail_transport(calls: list, *, status_override: int | None = None):
+    """Answers realistic Gmail payloads and records calls."""
+
+    def b64(text: str) -> str:
+        return base64.urlsafe_b64encode(text.encode()).decode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append({"method": request.method, "url": str(request.url),
+                      "body": json.loads(request.content) if request.content else None})
+        if status_override:
+            return httpx.Response(status_override, json={"error": {"message": "denied"}})
+        path = request.url.path
+        if path == "/gmail/v1/users/me/messages" and request.method == "GET":
+            assert request.url.params.get("q") == "invoice"
+            return httpx.Response(200, json={"messages": [{"id": "GM-1", "threadId": "T-1"}]})
+        if path == "/gmail/v1/users/me/messages/GM-1" and request.method == "GET":
+            if request.url.params.get("format") == "metadata":
+                return httpx.Response(200, json={
+                    "id": "GM-1", "labelIds": ["INBOX", "UNREAD"], "snippet": "March invoice attached",
+                    "payload": {"headers": [
+                        {"name": "Subject", "value": "Invoice for March"},
+                        {"name": "From", "value": "Vendor Billing <billing@vendor.com>"},
+                        {"name": "Date", "value": "Mon, 2 Mar 2026 09:00:00 +0530"},
+                    ]},
+                })
+            return httpx.Response(200, json={
+                "id": "GM-1", "threadId": "T-1", "labelIds": ["INBOX"],
+                "payload": {
+                    "mimeType": "multipart/alternative",
+                    "headers": [
+                        {"name": "Subject", "value": "Invoice for March"},
+                        {"name": "From", "value": "Vendor Billing <billing@vendor.com>"},
+                        {"name": "To", "value": "me@acme.com"},
+                        {"name": "Date", "value": "Mon, 2 Mar 2026 09:00:00 +0530"},
+                    ],
+                    "parts": [
+                        {"mimeType": "text/plain", "body": {"data": b64("March invoice attached.")}},
+                        {"mimeType": "text/html", "body": {"data": b64("<p>March invoice attached.</p>")}},
+                    ],
+                },
+            })
+        if path == "/gmail/v1/users/me/drafts" and request.method == "POST":
+            raw = request.content and json.loads(request.content)["message"]["raw"]
+            decoded = base64.urlsafe_b64decode(raw).decode()
+            assert "Subject: Re: Invoice for March" in decoded
+            assert "To: billing@vendor.com" in decoded
+            return httpx.Response(200, json={"id": "GDRAFT-1", "message": {"id": "GM-2"}})
+        if path == "/gmail/v1/users/me/drafts/send" and request.method == "POST":
+            assert json.loads(request.content)["id"] == "GDRAFT-1"
+            return httpx.Response(200, json={"id": "GM-SENT-1"})
+        return httpx.Response(404, json={"error": {"message": f"unexpected {request.method} {path}"}})
+
+    return httpx.MockTransport(handler)
+
+
+async def connect_gmail(db_engine, ws_id: str) -> None:
+    factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as db:
+        user_id = (
+            await db.execute(
+                select(WorkspaceMember.user_id).where(
+                    WorkspaceMember.workspace_id == uuid.UUID(ws_id)
+                )
+            )
+        ).scalars().first()
+        db.add(Integration(
+            workspace_id=uuid.UUID(ws_id),
+            provider="gmail",
+            display_name="Gmail",
+            account_label="me@acme.com",
+            auth_kind=IntegrationAuthKind.OAUTH2,
+            status=IntegrationStatus.CONNECTED,
+            scopes=["gmail.modify", "gmail.send"],
+            encrypted_credentials=encrypt_credentials({"access_token": "test-token"}),
+            credential_hint="test",
+            connected_by_id=user_id,
+        ))
+        await db.commit()
+
+
+async def test_gmail_search_read_draft_and_send(client, db_engine):
+    ws = await make_workspace(client)
+    await connect_gmail(db_engine, ws["id"])
+    calls: list = []
+    mail.set_mail_transport(gmail_transport(calls))
+
+    factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as db:
+        ctx = ToolContext(db, uuid.UUID(ws["id"]), uuid.uuid4())
+
+        found = json.loads(await execute_tool(ctx, "mail_search", '{"query": "invoice"}'))
+        assert found["count"] == 1
+        assert found["messages"][0]["subject"] == "Invoice for March"
+        assert found["messages"][0]["unread"] is True
+
+        full = json.loads(await execute_tool(ctx, "mail_read", '{"message_id": "GM-1"}'))
+        assert "March invoice" in full["body_text"]
+        assert full["body_type"] == "text"
+        assert full["to"] == ["me@acme.com"]
+
+        draft = json.loads(await execute_tool(
+            ctx, "mail_draft",
+            '{"to": ["billing@vendor.com"], "subject": "Re: Invoice for March", "body": "Thanks."}',
+        ))
+        assert draft["draft_id"] == "GDRAFT-1"
+
+        first = json.loads(await execute_tool(ctx, "mail_send", '{"draft_id": "GDRAFT-1"}'))
+        assert first["status"] == "confirmation_required"
+        assert not any(c["url"].endswith("/drafts/send") for c in calls)
+
+        sent = json.loads(await execute_tool(
+            ctx, "mail_send", '{"draft_id": "GDRAFT-1", "confirmed": true}'
+        ))
+        assert sent["status"] == "sent"
+        assert sent["message_id"] == "GM-SENT-1"
+        assert any(c["url"].endswith("/drafts/send") for c in calls)
+    mail.set_mail_transport(None)

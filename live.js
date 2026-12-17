@@ -51,6 +51,20 @@
     var parts = name.split(/\s+/).filter(Boolean);
     return parts.map(function (p) { return p[0]; }).join('').slice(0, 2).toUpperCase() || '?';
   }
+  // The character artwork chosen when the agent was created (app.js owns the
+  // character list and the image files under assets/characters).
+  function characterImg(agent) {
+    var chars = window.AgentArenaCharacters;
+    if (!agent || !agent.character || !chars) return null;
+    for (var i = 0; i < chars.length; i++) {
+      if (chars[i].name === agent.character) return chars[i].img || null;
+    }
+    return null;
+  }
+  function agentAvatarHtml(agent) {
+    var img = characterImg(agent);
+    return img ? '<img class="agent-avatar-img" src="' + img + '" alt="">' : initials(agent.name);
+  }
   function fmtTime(iso) {
     if (!iso) return '';
     var d = new Date(iso);
@@ -284,8 +298,13 @@
       wrap.className = 'blob-wrap';
       var blob = document.createElement('span');
       blob.className = 'agent-blob-mini';
-      blob.textContent = initials(agent.name);
-      blob.style.cssText = 'display:grid;place-items:center;width:44px;height:44px;border-radius:50%;' +
+      var blobImg = characterImg(agent);
+      if (blobImg) {
+        blob.innerHTML = '<img class="agent-avatar-img" src="' + blobImg + '" alt="">';
+      } else {
+        blob.textContent = initials(agent.name);
+      }
+      blob.style.cssText = 'display:grid;place-items:center;width:44px;height:44px;border-radius:50%;overflow:hidden;' +
         'background:' + (agent.profile_color || '#7c5cff') + '22;border:2px solid ' + (agent.profile_color || '#7c5cff') + ';font-weight:700';
       wrap.appendChild(blob);
       var dot = el('span', 'online-dot');
@@ -328,7 +347,7 @@
     if (composer) composer.placeholder = 'Message ' + name;
   }
 
-  var openPreview = { att: null, width: 520 };
+  var openPreview = { att: null, width: 520, boardWidth: 760 };
 
   function fmtBytes(n) {
     if (typeof n !== 'number' || !n) return '';
@@ -377,7 +396,7 @@
     if (mode) {
       pane.hidden = false;
       pane.classList.add(mode === 'board' ? 'show-board' : 'show-file');
-      pane.style.flexBasis = openPreview.width + 'px';
+      pane.style.flexBasis = (mode === 'board' ? openPreview.boardWidth : openPreview.width) + 'px';
       if (panel) panel.classList.add('side-split');
     } else {
       pane.hidden = true;
@@ -573,23 +592,46 @@
       tbl.appendChild(tbody);
       el.appendChild(tbl);
     } else if (slide.points && slide.points.length) {
-      var grid = mk('div', 'ppt-cards');
       var n = slide.points.length;
-      grid.style.gridTemplateColumns = n <= 2 ? '1fr' : '1fr 1fr';
-      slide.points.forEach(function (p) {
-        var card = mk('div', 'ppt-card');
-        card.style.background = '#' + theme.card;
-        card.style.borderLeftColor = '#' + theme.accent;
-        if (p.metric) {
-          var met = mk('div', 'pc-metric', p.metric);
-          met.style.color = '#' + theme.accent;
-          card.appendChild(met);
-        }
-        card.appendChild(mk('div', 'pc-head', p.headline || ''));
-        if (p.detail) card.appendChild(mk('div', 'pc-detail', p.detail));
-        grid.appendChild(card);
-      });
-      el.appendChild(grid);
+      if (n > 4) {
+        // 5-8 points: compact numbered rows, the same layout the built .pptx
+        // uses, so a full content slide fits and still reads cleanly.
+        var list = mk('div', 'ppt-list');
+        slide.points.forEach(function (p, i) {
+          var row = mk('div', 'ppt-list-row');
+          var num = mk('span', 'pln', String(i + 1));
+          num.style.background = '#' + theme.accent;
+          row.appendChild(num);
+          var body = mk('div', 'plb');
+          body.appendChild(mk('div', 'plh', p.headline || ''));
+          if (p.detail) body.appendChild(mk('div', 'pld', p.detail));
+          row.appendChild(body);
+          if (p.metric) {
+            var met = mk('span', 'plm', p.metric);
+            met.style.color = '#' + theme.accent;
+            row.appendChild(met);
+          }
+          list.appendChild(row);
+        });
+        el.appendChild(list);
+      } else {
+        var grid = mk('div', 'ppt-cards');
+        grid.style.gridTemplateColumns = n <= 2 ? '1fr' : '1fr 1fr';
+        slide.points.forEach(function (p) {
+          var card = mk('div', 'ppt-card');
+          card.style.background = '#' + theme.card;
+          card.style.borderLeftColor = '#' + theme.accent;
+          if (p.metric) {
+            var met = mk('div', 'pc-metric', p.metric);
+            met.style.color = '#' + theme.accent;
+            card.appendChild(met);
+          }
+          card.appendChild(mk('div', 'pc-head', p.headline || ''));
+          if (p.detail) card.appendChild(mk('div', 'pc-detail', p.detail));
+          grid.appendChild(card);
+        });
+        el.appendChild(grid);
+      }
     } else if (slide.subtitle) {
       var st3 = mk('div', 'ps-sub', slide.subtitle);
       st3.style.cssText = 'font-size:clamp(13px,1.4vw,19px);color:#' + theme.muted + ';line-height:1.4';
@@ -598,9 +640,11 @@
     return el;
   }
 
-  function renderPptxPreview(data) {
-    var bodyEl = $('filePreviewBody');
-    var metaEl = $('filePreviewMeta');
+  // The file previews below take the element to draw into, so the same
+  // renderer serves the right-panel preview and the work board's screen.
+  function renderPptxPreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody');
+    var metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     var slides = data.slides || [];
@@ -697,8 +741,8 @@
     return d;
   }
 
-  function renderFlowchartPreview(data) {
-    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+  function renderFlowchartPreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody'), metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     if (metaEl) metaEl.textContent = (data.title || 'Flowchart') + ' · ' +
@@ -761,8 +805,8 @@
     bodyEl.appendChild(wrap);
   }
 
-  function renderWireframePreview(data) {
-    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+  function renderWireframePreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody'), metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     if (metaEl) metaEl.textContent = (data.title || 'Wireframe') + ' · ' + (data.device || 'desktop');
@@ -862,8 +906,8 @@
     bodyEl.appendChild(frame);
   }
 
-  function renderSchemaPreview(data) {
-    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+  function renderSchemaPreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody'), metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     var tables = data.tables || [];
@@ -898,8 +942,8 @@
     bodyEl.appendChild(wrap);
   }
 
-  function renderDocPreview(data) {
-    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+  function renderDocPreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody'), metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     if (metaEl) metaEl.textContent = (data.title || 'Document') +
@@ -936,8 +980,8 @@
     bodyEl.appendChild(doc);
   }
 
-  function renderBrainstormPreview(data) {
-    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+  function renderBrainstormPreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody'), metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     var groups = data.groups || [];
@@ -962,8 +1006,8 @@
     bodyEl.appendChild(wrap);
   }
 
-  function renderProjectPlanPreview(data) {
-    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+  function renderProjectPlanPreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody'), metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     if (metaEl) metaEl.textContent = (data.title || 'Project Plan');
@@ -997,8 +1041,8 @@
     bodyEl.appendChild(wrap);
   }
 
-  function renderRetroPreview(data) {
-    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+  function renderRetroPreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody'), metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     if (metaEl) metaEl.textContent = data.title || 'Retrospective';
@@ -1024,8 +1068,8 @@
     bodyEl.appendChild(wrap);
   }
 
-  function renderSqlPreview(data) {
-    var bodyEl = $('filePreviewBody'), metaEl = $('filePreviewMeta');
+  function renderSqlPreview(data, mount) {
+    var bodyEl = mount || $('filePreviewBody'), metaEl = mount ? null : $('filePreviewMeta');
     if (!bodyEl) return;
     bodyEl.innerHTML = '';
     if (metaEl) metaEl.textContent = 'SQL schema';
@@ -1204,7 +1248,8 @@
           var next = Math.round(startW + (startX - ev3.clientX));
           var maxW = Math.round(window.innerWidth * 0.78);
           next = Math.max(340, Math.min(maxW, next));
-          openPreview.width = next;
+          if (pane.classList.contains('show-board')) openPreview.boardWidth = next;
+          else openPreview.width = next;
           pane.style.flexBasis = next + 'px';
         }
         function up() {
@@ -1252,6 +1297,141 @@
       });
   }
 
+  // ---- Inline sheet in a chat message -------------------------------------
+  // An agent that delivered a spreadsheet shows it right in its message: the
+  // real bytes from the preview API, revealed cell by cell with that agent's
+  // cursor and name tag. The file is already finished, so the header says
+  // "Saved" throughout — the reveal is a rendering of it, not invented work.
+  var inlineSheets = {};   // attachment id -> { doc, agent, played }
+
+  function inlineSheetFor(att, agent, mount) {
+    var token = API.getToken ? API.getToken() : null;
+    fetch(API.base + '/workspaces/' + state.workspace.id + '/agent-files/' + att.id + '/preview',
+      { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+      .then(function (r) { if (!r.ok) throw new Error('preview ' + r.status); return r.json(); })
+      .then(function (doc) {
+        if (!doc || (!doc.headers && !doc.rows)) return;
+        inlineSheets[att.id] = { doc: doc, agent: agent, played: false };
+        drawInlineSheet(inlineSheets[att.id], att, mount);
+      })
+      .catch(function () { /* the file chip below still works */ });
+  }
+
+  function drawInlineSheet(state_, att, mount) {
+    var doc = state_.doc, agent = state_.agent;
+    var box = document.createElement('div');
+    box.className = 'chat-sheet no-drag';
+    box.dataset.sheetAtt = att.id;
+
+    var bar = document.createElement('div');
+    bar.className = 'chat-sheet-bar';
+    var tile = el('span', 'chat-sheet-tile', ((att.filename || 'file').split('.').pop() || 'file').toUpperCase().slice(0, 1));
+    var name = el('span', 'chat-sheet-name', att.filename || att.name || 'file');
+    var st = el('span', 'chat-sheet-state', 'Saved');
+    var chips = document.createElement('span');
+    chips.className = 'chat-sheet-chips';
+    var color = (agent && agent.profile_color) || '#7c5cff';
+    var who = document.createElement('span');
+    who.className = 'chat-sheet-chip';
+    who.style.background = color + '22';
+    who.style.color = color;
+    var whoDot = el('i');
+    whoDot.style.background = color;
+    who.appendChild(whoDot);
+    who.appendChild(document.createTextNode((agent && agent.name) || 'agent'));
+    chips.appendChild(who);
+    bar.appendChild(tile);
+    bar.appendChild(name);
+    bar.appendChild(st);
+    bar.appendChild(chips);
+    box.appendChild(bar);
+
+    var fbar = document.createElement('div');
+    fbar.className = 'chat-sheet-formula';
+    var refEl = el('span', 'chat-sheet-ref', 'A1');
+    var fx = el('span', 'chat-sheet-fx', 'fx');
+    var valEl = el('span', 'chat-sheet-value', '');
+    fbar.appendChild(refEl);
+    fbar.appendChild(fx);
+    fbar.appendChild(valEl);
+    box.appendChild(fbar);
+
+    var grid = document.createElement('div');
+    grid.className = 'chat-sheet-grid';
+    var headers = doc.headers || [];
+    var rows = doc.rows || [];
+    var cols = Math.max(headers.length, 1);
+    rows.forEach(function (r) { cols = Math.max(cols, (r || []).length); });
+    cols = Math.min(cols, 6);
+    grid.style.gridTemplateColumns = '24px repeat(' + cols + ',minmax(0,1fr))';
+    grid.appendChild(el('div', 'chat-sheet-num', ''));
+    for (var c = 0; c < cols; c++) {
+      grid.appendChild(el('div', 'chat-sheet-num', String.fromCharCode(65 + c)));
+    }
+    grid.appendChild(el('div', 'chat-sheet-num', '1'));
+    for (var h = 0; h < cols; h++) {
+      grid.appendChild(el('div', 'chat-sheet-cell head', headers[h] === undefined ? '' : String(headers[h])));
+    }
+    var cells = [];
+    rows.slice(0, 10).forEach(function (row, ri) {
+      grid.appendChild(el('div', 'chat-sheet-num', String(ri + 2)));
+      for (var ci = 0; ci < cols; ci++) {
+        var v = row && row[ci] !== null && row[ci] !== undefined ? String(row[ci]) : '';
+        var cell = el('div', 'chat-sheet-cell', '');
+        cell.dataset.value = v;
+        grid.appendChild(cell);
+        cells.push({ el: cell, r: ri + 2, c: ci });
+      }
+    });
+
+    var cursor = document.createElement('div');
+    cursor.className = 'chat-sheet-cursor';
+    cursor.style.color = color;
+    cursor.innerHTML = '<svg width="12" height="14" viewBox="0 0 13 15" aria-hidden="true"><path d="M1.5 1.2 1.5 12.6 4.9 9.5 7 13.6 8.9 12.6 6.9 8.7 11.3 8.7Z" fill="currentColor" stroke="#fff" stroke-width="1.1"/></svg>';
+    var tag = el('span', 'chat-sheet-tag', (agent && agent.name) || 'agent');
+    tag.style.background = color + '22';
+    tag.style.color = color;
+    cursor.appendChild(tag);
+    grid.appendChild(cursor);
+    box.appendChild(grid);
+
+    mount.appendChild(box);
+
+    function setRef(cell) {
+      refEl.textContent = String.fromCharCode(65 + cell.c) + cell.r;
+      valEl.textContent = cell.el.dataset.value || '';
+    }
+    function moveTo(cell) {
+      cell.el.textContent = cell.el.dataset.value || '';
+      cell.el.classList.add('written');
+      setRef(cell);
+      var gr = grid.getBoundingClientRect();
+      var cr = cell.el.getBoundingClientRect();
+      cursor.style.transition = 'transform .16s ease-out,opacity .12s linear';
+      cursor.style.opacity = '1';
+      cursor.style.transform = 'translate(' + Math.round(cr.left - gr.left - 2) + 'px,' + Math.round(cr.top - gr.top - 2) + 'px)';
+    }
+    function reveal() {
+      if (!cells.length) return;
+      var i = 0;
+      moveTo(cells[i++]);
+      function step() {
+        if (i >= cells.length) return;
+        moveTo(cells[i++]);
+        setTimeout(step, 45);
+      }
+      setTimeout(step, 220);
+    }
+    // Play once per attachment, the first time its message is on screen;
+    // afterwards the sheet is simply shown filled.
+    if (!state_.played) {
+      state_.played = true;
+      requestAnimationFrame(reveal);
+    } else {
+      cells.forEach(function (c) { c.el.textContent = c.el.dataset.value; });
+    }
+  }
+
   function messageRow(msg) {
     var authorName = displayName(msg.author_id);
     var agent = state.agentBySystemUser[msg.author_id];
@@ -1261,8 +1441,19 @@
 
     var avatar = document.createElement('div');
     avatar.className = 'user-avatar';
-    avatar.textContent = agent ? initials(agent.name) : initials(authorName);
-    if (agent) avatar.style.background = (agent.profile_color || '#7c5cff') + '33';
+    // A team's final answer is the team's message: it is posted by the lead
+    // agent's user, but the whole @everyone turn wrote it.
+    var isTeamReply = !!msg.swarm_run_id;
+    if (isTeamReply) {
+      avatar.textContent = 'T';
+      avatar.style.background = '#e8930c33';
+    } else if (agent && characterImg(agent)) {
+      avatar.innerHTML = '<img class="agent-avatar-img" src="' + characterImg(agent) + '" alt="">';
+      avatar.style.background = (agent.profile_color || '#7c5cff') + '22';
+    } else {
+      avatar.textContent = agent ? initials(agent.name) : initials(authorName);
+      if (agent) avatar.style.background = (agent.profile_color || '#7c5cff') + '33';
+    }
     row.appendChild(avatar);
 
     var wrap = document.createElement('div');
@@ -1270,7 +1461,9 @@
     head.className = 'msg-head';
     var author = document.createElement('span');
     author.className = 'msg-author';
-    author.textContent = authorName + (agent ? ' (agent)' : (state.me && msg.author_id === state.me.user_id ? ' (you)' : ''));
+    author.textContent = isTeamReply
+      ? 'Team'
+      : authorName + (agent ? ' (agent)' : (state.me && msg.author_id === state.me.user_id ? ' (you)' : ''));
     var time = document.createElement('span');
     time.className = 'msg-time';
     time.textContent = fmtTime(msg.created_at);
@@ -1286,6 +1479,20 @@
     if (msg.attachments && msg.attachments.length) {
       msg.attachments.forEach(function (att) {
         if (!att || !att.id) return;
+        // An agent's spreadsheet is shown in the message itself, filled in by
+        // its cursor, before the plain file chip.
+        var fname = String(att.filename || att.name || '').toLowerCase();
+        if (agent && state.workspace && /\.(xlsx|xlsm|csv)$/.test(fname)) {
+          var mount = document.createElement('div');
+          mount.className = 'chat-sheet-mount';
+          body.appendChild(mount);
+          var known = inlineSheets[att.id];
+          if (known && known.doc) {
+            drawInlineSheet(known, att, mount);
+          } else {
+            inlineSheetFor(att, agent, mount);
+          }
+        }
         var isShowing = openPreview.att && String(openPreview.att.id) === String(att.id);
         var wrap = document.createElement('div');
         wrap.className = 'msg-attachment no-drag';
@@ -1393,11 +1600,173 @@
     return (state.agents || []).filter(function (a) { return String(a.id) === String(id); })[0] || null;
   }
 
-  var workBoard = { runId: null, agentId: null, steps: [], started_at: 0, finished: null, computerUrl: null, computerAgentId: null, swarmId: null, team: null };
+  var workBoard = { runId: null, agentId: null, steps: [], started_at: 0, finished: null, computerUrl: null, computerAgentId: null, swarmId: null, team: null, doc: null, docAtt: null, docTimer: null };
+
+  // A team step's prompt is the whole step brief ("Swarm goal: … Your step
+  // (1): … Create a synthetic dataset …"). The panel shows only the user's
+  // request, never the planner's instructions.
+  function swarmGoalText(prompt) {
+    var t = String(prompt || '');
+    var m = /Swarm goal:\s*([^\n]+)/i.exec(t);
+    if (m) return cleanTaskText(m[1]);
+    return cleanTaskText(t);
+  }
 
   function agentColor(id) {
     var agent = agentById(id);
     return (agent && agent.profile_color) || '#7c5cff';
+  }
+
+  // ---- Computer panel: the document surface -------------------------------
+  // Screen mode shows the real file the agent produced (the same bytes the
+  // preview API reads), not a step log. The cursor and its name tag move over
+  // the real cells, coloured with the agent's own profile colour.
+  var computerDoc = { attId: null, doc: null, agent: null, timer: null };
+
+  function computerDocClear() {
+    if (computerDoc.timer) { clearTimeout(computerDoc.timer); computerDoc.timer = null; }
+    computerDoc.attId = null;
+    computerDoc.doc = null;
+    computerDoc.agent = null;
+    var box = $('computerDoc');
+    if (box) box.hidden = true;
+    var grid = $('computerDocGrid');
+    if (grid) grid.innerHTML = '';
+  }
+
+  // Called when a message carrying agent files arrives: the newest file the
+  // agent made is what its computer should be showing.
+  function noteComputerDoc(msg) {
+    if (!msg || !msg.attachments || !msg.attachments.length) return;
+    if (!state.agentBySystemUser[msg.author_id]) return;
+    var agents = agentById(state.agentBySystemUser[msg.author_id].id);
+    for (var i = msg.attachments.length - 1; i >= 0; i--) {
+      var att = msg.attachments[i];
+      if (att && att.id) {
+        showComputerDoc(att, agents);
+        return;
+      }
+    }
+  }
+
+  function showComputerDoc(att, agent) {
+    if (!att || !att.id || !state.workspace) return;
+    if (computerDoc.attId === att.id && computerDoc.doc) { renderComputerDoc(agent); return; }
+    computerDoc.attId = att.id;
+    computerDoc.agent = agent || null;
+    computerDoc.doc = null;
+    var nameEl = $('computerDocName');
+    var stateEl = $('computerDocState');
+    if (nameEl) nameEl.textContent = att.filename || att.name || 'file';
+    if (stateEl) stateEl.textContent = 'Opening…';
+    var tileEl = $('computerDocTile');
+    if (tileEl) tileEl.textContent = ((att.filename || '').split('.').pop() || 'file').toUpperCase().slice(0, 1);
+    var token = API.getToken ? API.getToken() : null;
+    fetch(API.base + '/workspaces/' + state.workspace.id + '/agent-files/' + att.id + '/preview',
+      { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+      .then(function (r) { if (!r.ok) throw new Error('preview ' + r.status); return r.json(); })
+      .then(function (doc) {
+        if (computerDoc.attId !== att.id) return;
+        computerDoc.doc = doc || null;
+        renderComputerDoc(agent);
+        refreshComputerPanel();
+      })
+      .catch(function () {
+        if (computerDoc.attId !== att.id) return;
+        if (stateEl) stateEl.textContent = 'Cannot preview this file';
+      });
+  }
+
+  function renderComputerDoc(agent) {
+    var doc = computerDoc.doc;
+    var box = $('computerDoc');
+    var grid = $('computerDocGrid');
+    if (!box || !grid || !doc) return;
+    var headers = doc.headers || [];
+    var rows = doc.rows || [];
+    var stateEl = $('computerDocState');
+    var tabsEl = $('computerDocTabs');
+    if (!headers.length && !rows.length) { box.hidden = true; return; }
+    box.hidden = false;
+    if (tabsEl) {
+      tabsEl.textContent = '';
+      var tab = document.createElement('span');
+      tab.className = 'computer-doc-tab active';
+      tab.textContent = doc.sheet || 'Sheet1';
+      tabsEl.appendChild(tab);
+    }
+    if (stateEl) stateEl.textContent = 'Saved';
+    var cols = Math.max(headers.length, 1);
+    rows.forEach(function (r) { cols = Math.max(cols, (r || []).length); });
+    cols = Math.min(cols, 8);
+
+    grid.textContent = '';
+    grid.style.setProperty('--computer-doc-cols', String(cols));
+    // Column letters, then one row of header cells, then the data.
+    grid.appendChild(compEl('div', 'computer-doc-corner', ''));
+    for (var c = 0; c < cols; c++) {
+      grid.appendChild(compEl('div', 'computer-doc-letter', String.fromCharCode(65 + c)));
+    }
+    grid.appendChild(compEl('div', 'computer-doc-rownum', '1'));
+    var headerCells = [];
+    for (var h = 0; h < cols; h++) {
+      var hc = compEl('div', 'computer-doc-cell head', headers[h] === undefined ? '' : String(headers[h]));
+      grid.appendChild(hc);
+      headerCells.push(hc);
+    }
+    var dataCells = [];
+    rows.slice(0, 14).forEach(function (row, ri) {
+      grid.appendChild(compEl('div', 'computer-doc-rownum', String(ri + 2)));
+      for (var ci = 0; ci < cols; ci++) {
+        var v = row && row[ci] !== null && row[ci] !== undefined ? String(row[ci]) : '';
+        var cell = compEl('div', 'computer-doc-cell', '');
+        cell.dataset.value = v;
+        grid.appendChild(cell);
+        dataCells.push({ el: cell, r: ri + 2, c: ci });
+      }
+    });
+
+    // The cursor: one tag per agent, in that agent's own colour.
+    var color = (agent && agent.profile_color) || '#7c5cff';
+    var name = (agent && agent.name) || 'agent';
+    var cursor = compEl('div', 'computer-doc-cursor');
+    cursor.style.color = color;
+    var pin = document.createElement('span');
+    pin.className = 'computer-doc-pin';
+    pin.innerHTML = '<svg width="12" height="14" viewBox="0 0 13 15" aria-hidden="true"><path d="M1.5 1.2 1.5 12.6 4.9 9.5 7 13.6 8.9 12.6 6.9 8.7 11.3 8.7Z" fill="currentColor" stroke="#fff" stroke-width="1.1"/></svg>';
+    var tag = compEl('span', 'computer-doc-tag', name);
+    tag.style.background = color + '22';
+    tag.style.color = color;
+    cursor.appendChild(pin);
+    cursor.appendChild(tag);
+    grid.appendChild(cursor);
+
+    function placeAt(cell) {
+      if (!cell) return;
+      var gr = grid.getBoundingClientRect();
+      var cr = cell.el.getBoundingClientRect();
+      cursor.style.transform = 'translate(' + Math.round(cr.left - gr.left - 2) + 'px,' + Math.round(cr.top - gr.top - 2) + 'px)';
+      cursor.style.opacity = '1';
+      var refEl = $('computerDocRef');
+      if (refEl) refEl.textContent = String.fromCharCode(65 + cell.c) + cell.r;
+      var valEl = $('computerDocValue');
+      if (valEl) valEl.textContent = cell.el.dataset.value || '';
+      cell.el.classList.add('written');
+    }
+
+    // The data is already real and complete (the file exists). Revealing it
+    // cell by cell is a render of that file, not invented progress; the state
+    // line says "Saved" throughout, so nothing claims work that is not done.
+    var i = 0;
+    placeAt(dataCells[0]);
+    function step() {
+      if (i >= dataCells.length) { computerDoc.timer = null; return; }
+      var cell = dataCells[i++];
+      placeAt(cell);
+      computerDoc.timer = setTimeout(step, 55);
+    }
+    if (computerDoc.timer) clearTimeout(computerDoc.timer);
+    computerDoc.timer = setTimeout(step, 120);
   }
 
   function toolStepLabel(tool) {
@@ -1470,7 +1839,7 @@
     if (info.team) {
       var last = (info.steps || []).slice(-1)[0];
       suffix.textContent = last && last.agentName
-        ? ' · ' + last.agentName + ' is doing "' + last.label + '"'
+        ? ' · ' + last.agentName + ' is working'
         : ' · Planning how to split the work…';
     } else {
       suffix.textContent = info.status === 'queued' ? ' · Queued…' : ' · Thinking.';
@@ -1521,9 +1890,30 @@
 
   function cleanTaskText(text) {
     var t = String(text || '').trim();
+    // The team goal is stored with the planner marker appended; that part is
+    // the planner's instruction, not the user's task.
+    var marker = t.indexOf('Combine the following agent results');
+    if (marker > 0) t = t.slice(0, marker).trim();
     t = t.replace(/@[\w.-]+/g, '').replace(/\s+/g, ' ').trim();
     if (!t) return 'Working on your request';
+    if (t.length > 180) t = t.slice(0, 177).trim() + '…';
     return t;
+  }
+
+  // Consecutive repeats of the same step (start/stop churn, a loop of the same
+  // tool) become one row with a count, so the list stays readable.
+  function foldSteps(steps) {
+    var out = [];
+    (steps || []).forEach(function (s) {
+      var last = out[out.length - 1];
+      if (last && last.label === s.label && String(last.agentId || '') === String(s.agentId || '')) {
+        last.count = (last.count || 1) + 1;
+        last.at = s.at || last.at;
+      } else {
+        out.push(Object.assign({}, s));
+      }
+    });
+    return out;
   }
 
   function refreshViewButtons() {
@@ -1557,6 +1947,14 @@
     }
   }
 
+  // A team step's real work is its tool calls, which arrive as agent_run_activity
+  // for that step. The planner's title is only a fallback.
+  function swarmStepLabel(data) {
+    var t = String(data.title || '').trim();
+    if (!t || /final answer/i.test(t)) return 'Working on its part';
+    return t.length > 48 ? t.slice(0, 45).trim() + '…' : t;
+  }
+
   // A team step is a step done by ONE agent in the swarm: the board shows
   // that agent's name in its colour (the "named cursor" moving down the list).
   function recordTeamStep(swarmId, data) {
@@ -1565,7 +1963,7 @@
     var agentId = data.agent_id;
     var entry = {
       tool: 'team_step',
-      label: data.title || 'Working on its part',
+      label: swarmStepLabel(data),
       agentId: agentId,
       agentName: data.agent_name || (agentById(agentId) || {}).name || '',
       color: data.agent_color || agentColor(agentId),
@@ -1604,6 +2002,19 @@
     workBoard.computerAgentId = null;
     workBoard.swarmId = info.swarm_run_id || null;
     workBoard.team = info.team || null;
+    workBoard.doc = null;
+    workBoard.docAtt = null;
+    workBoard.docDrawn = null;
+    if (workBoard.docTimer) { clearTimeout(workBoard.docTimer); workBoard.docTimer = null; }
+    var labelEl = $('workBoardStepsLabel');
+    if (labelEl) labelEl.textContent = 'What it’s doing';
+    // The run's own file (already in the chat) is what the board shows.
+    var boardAtt = null;
+    state.messages.forEach(function (m) {
+      if (String(m.author_id) !== String(info.agent_id ? (agentById(info.agent_id) || {}).system_user_id : '')) return;
+      (m.attachments || []).forEach(function (a) { if (a && a.id) boardAtt = a; });
+    });
+    if (boardAtt) workBoardShowDoc(boardAtt, agent);
     // Same single right panel as the file preview: board replaces file.
     openPreview.att = null;
     refreshAttachmentButtons();
@@ -1642,21 +2053,46 @@
     }
     renderWorkTeam();
     var taskEl = $('workBoardTask');
-    if (taskEl) taskEl.textContent = cleanTaskText(info.prompt || workBoard.prompt || '');
+    if (taskEl) taskEl.textContent = cleanTaskText(workBoard.team ? swarmGoalText(workBoard.prompt || info.prompt) : (info.prompt || workBoard.prompt || ''));
     var stepsEl = $('workBoardSteps');
     if (stepsEl) {
       stepsEl.innerHTML = '';
-      workBoard.steps.forEach(function (s, i) {
-        var isCurrent = i === workBoard.steps.length - 1 && !workBoard.finished;
+      // The work board is the agent's screen: when it made a file, the file
+      // itself is shown (with its cursor and name tag), not the step log that
+      // produced it.
+      if (workBoard.doc) {
+        // Draw once per file: a live step event re-renders the board, and
+        // restarting the slide animation every second would look broken.
+        if (workBoard.docDrawn !== String(workBoard.docAtt && workBoard.docAtt.id)) {
+          workBoard.docDrawn = String(workBoard.docAtt && workBoard.docAtt.id);
+          drawWorkBoardAny(workBoard.doc, agent, stepsEl);
+        }
+        var stepsLabel = $('workBoardStepsLabel');
+        if (stepsLabel) stepsLabel.textContent = 'Screen';
+        // The file on the board IS the screen; the separate computer view
+        // would just repeat it under a second "Computer screen" label.
+        var screenDone = $('workBoardScreen');
+        if (screenDone) screenDone.hidden = true;
+        var screenLabelDone = $('workBoardScreenLabel');
+        if (screenLabelDone) screenLabelDone.hidden = true;
+        var emptyDone = $('workBoardEmpty');
+        if (emptyDone) emptyDone.hidden = true;
+        var stopDone = $('workBoardStop');
+        if (stopDone) stopDone.disabled = !!workBoard.finished || !!workBoard.team;
+        return;
+      }
+      var shownSteps = foldSteps(workBoard.steps);
+      shownSteps.forEach(function (s, i) {
+        var isCurrent = i === shownSteps.length - 1 && !workBoard.finished;
         var row = document.createElement('div');
-        row.className = 'work-step' + (String(s.tool || '').indexOf('browser_') === 0 ? ' browser' : '') + (i < workBoard.steps.length - 1 || workBoard.finished ? ' done' : '') + (isCurrent ? ' current' : '');
+        row.className = 'work-step' + (String(s.tool || '').indexOf('browser_') === 0 ? ' browser' : '') + (i < shownSteps.length - 1 || workBoard.finished ? ' done' : '') + (isCurrent ? ' current' : '');
         if (s.agentId) {
           row.style.borderLeftColor = s.color || agentColor(s.agentId);
           row.style.borderLeftWidth = '3px';
         }
         var icon = document.createElement('span');
         icon.className = 'work-step-icon';
-        icon.textContent = (i < workBoard.steps.length - 1 || workBoard.finished) ? '✓' : (String(s.tool || '').indexOf('browser_') === 0 ? '◉' : '•');
+        icon.textContent = (i < shownSteps.length - 1 || workBoard.finished) ? '✓' : (String(s.tool || '').indexOf('browser_') === 0 ? '◉' : '•');
         if (s.color) icon.style.background = s.color;
         row.appendChild(icon);
         var text = document.createElement('span');
@@ -1670,6 +2106,12 @@
           text.appendChild(document.createTextNode(' · '));
         }
         text.appendChild(document.createTextNode(s.label));
+        if (s.count > 1) {
+          var count = document.createElement('span');
+          count.className = 'work-step-count';
+          count.textContent = ' ×' + s.count;
+          text.appendChild(count);
+        }
         row.appendChild(text);
         if (isCurrent) {
           var cursor = document.createElement('span');
@@ -1690,6 +2132,422 @@
     if (emptyEl) emptyEl.hidden = workBoard.steps.length > 0;
     var stopBtn = $('workBoardStop');
     if (stopBtn) stopBtn.disabled = !!workBoard.finished || !!workBoard.team;
+  }
+
+  // The work board's screen surface: the real file the agent made, drawn cell
+  // by cell by the agent's cursor (same rendering as the computer panel). The
+  // step log that produced it is not the deliverable, so it is not shown.
+  function drawWorkBoardDoc(doc, agent, mount) {
+    if (workBoard.docTimer) { clearTimeout(workBoard.docTimer); workBoard.docTimer = null; }
+    mount.textContent = '';
+    var box = compEl('div', 'computer-doc');
+    var bar = compEl('div', 'computer-doc-bar');
+    bar.appendChild(compEl('span', 'computer-doc-tile', 'X'));
+    bar.appendChild(compEl('span', 'computer-doc-name', workBoard.docAtt ? (workBoard.docAtt.filename || workBoard.docAtt.name || 'file') : 'file'));
+    bar.appendChild(compEl('span', 'computer-doc-state', 'Saved'));
+    var dots = compEl('span', 'computer-screen-dots');
+    dots.innerHTML = '<i></i><i></i><i></i>';
+    bar.appendChild(dots);
+    box.appendChild(bar);
+    var tabs = compEl('div', 'computer-doc-tabs');
+    var tab = compEl('span', 'computer-doc-tab active', doc.sheet || 'Sheet1');
+    tabs.appendChild(tab);
+    box.appendChild(tabs);
+    var fbar = compEl('div', 'computer-doc-formula');
+    var refEl = compEl('span', 'computer-doc-ref', 'A1');
+    fbar.appendChild(refEl);
+    fbar.appendChild(compEl('span', 'computer-doc-fx', 'fx'));
+    var valEl = compEl('span', 'computer-doc-value', '');
+    fbar.appendChild(valEl);
+    box.appendChild(fbar);
+    var grid = compEl('div', 'computer-doc-grid');
+    box.appendChild(grid);
+    mount.appendChild(box);
+
+    var headers = doc.headers || [];
+    var rows = doc.rows || [];
+    var cols = Math.max(headers.length, 1);
+    rows.forEach(function (r) { cols = Math.max(cols, (r || []).length); });
+    cols = Math.min(cols, 8);
+    grid.style.setProperty('--computer-doc-cols', String(cols));
+    grid.appendChild(compEl('div', 'computer-doc-corner', ''));
+    for (var c = 0; c < cols; c++) grid.appendChild(compEl('div', 'computer-doc-letter', String.fromCharCode(65 + c)));
+    grid.appendChild(compEl('div', 'computer-doc-rownum', '1'));
+    for (var h = 0; h < cols; h++) {
+      grid.appendChild(compEl('div', 'computer-doc-cell head', headers[h] === undefined ? '' : String(headers[h])));
+    }
+    var cells = [];
+    rows.slice(0, 14).forEach(function (row, ri) {
+      grid.appendChild(compEl('div', 'computer-doc-rownum', String(ri + 2)));
+      for (var ci = 0; ci < cols; ci++) {
+        var v = row && row[ci] !== null && row[ci] !== undefined ? String(row[ci]) : '';
+        var cell = compEl('div', 'computer-doc-cell', '');
+        cell.dataset.value = v;
+        grid.appendChild(cell);
+        cells.push({ el: cell, r: ri + 2, c: ci });
+      }
+    });
+
+    var color = (agent && agent.profile_color) || '#7c5cff';
+    var name = (agent && agent.name) || 'agent';
+    var cursor = compEl('div', 'computer-doc-cursor');
+    cursor.style.color = color;
+    var pin = compEl('span', 'computer-doc-pin');
+    pin.innerHTML = '<svg width="12" height="14" viewBox="0 0 13 15" aria-hidden="true"><path d="M1.5 1.2 1.5 12.6 4.9 9.5 7 13.6 8.9 12.6 6.9 8.7 11.3 8.7Z" fill="currentColor" stroke="#fff" stroke-width="1.1"/></svg>';
+    var tag = compEl('span', 'computer-doc-tag', name);
+    tag.style.background = color + '22';
+    tag.style.color = color;
+    cursor.appendChild(pin);
+    cursor.appendChild(tag);
+    grid.appendChild(cursor);
+
+    function placeAt(cell) {
+      if (!cell) return;
+      var gr = grid.getBoundingClientRect();
+      var cr = cell.el.getBoundingClientRect();
+      cursor.style.transition = 'transform .16s ease-out,opacity .12s linear';
+      cursor.style.opacity = '1';
+      cursor.style.transform = 'translate(' + Math.round(cr.left - gr.left - 2) + 'px,' + Math.round(cr.top - gr.top - 2) + 'px)';
+      refEl.textContent = String.fromCharCode(65 + cell.c) + cell.r;
+      valEl.textContent = cell.el.dataset.value || '';
+      cell.el.textContent = cell.el.dataset.value || '';
+      cell.el.classList.add('written');
+    }
+    // Revealing the real, already-saved values is a render, not progress.
+    var i = 0;
+    if (!cells.length) return;
+    placeAt(cells[i++]);
+    function step() {
+      if (i >= cells.length) { workBoard.docTimer = null; return; }
+      placeAt(cells[i++]);
+      workBoard.docTimer = setTimeout(step, 55);
+    }
+    workBoard.docTimer = setTimeout(step, 120);
+  }
+
+  // ---- Work board: the presentation being written ------------------------
+  // A .pptx the agent produced is shown as the deck itself: a dark slide the
+  // size of the panel, with the agent's cursor and name tag moving to each
+  // element while its real text is typed in. The content is the deck's own
+  // (already built by the backend) — this only reveals it, slide by slide.
+  function drawWorkBoardDeck(doc, agent, mount) {
+    if (workBoard.docTimer) { clearTimeout(workBoard.docTimer); workBoard.docTimer = null; }
+    mount.textContent = '';
+    var slides = doc.slides || [];
+    if (!slides.length) return;
+    var theme = doc.theme || {};
+    var color = (agent && agent.profile_color) || '#7c5cff';
+    var agentName = (agent && agent.name) || 'agent';
+
+    var stage = compEl('div', 'board-deck-stage');
+    var slideBox = compEl('div', 'board-deck-slide');
+    var slideNo = compEl('span', 'board-deck-no', '');
+    slideBox.appendChild(slideNo);
+    stage.appendChild(slideBox);
+    var nav = compEl('div', 'board-deck-nav');
+    var navText = compEl('span', 'board-deck-info', '');
+    nav.appendChild(navText);
+    mount.appendChild(stage);
+    mount.appendChild(nav);
+
+    var cursor = compEl('div', 'board-deck-cursor');
+    cursor.style.color = color;
+    var arrow = compEl('span', 'board-deck-arrow');
+    arrow.innerHTML = '<svg width="13" height="15" viewBox="0 0 13 15" aria-hidden="true"><path d="M1.5 1.2 1.5 12.6 4.9 9.5 7 13.6 8.9 12.6 6.9 8.7 11.3 8.7Z" fill="currentColor" stroke="#fff" stroke-width="1.1"/></svg>';
+    var tag = compEl('span', 'board-deck-tag', agentName);
+    tag.style.background = color + '22';
+    tag.style.color = color;
+    cursor.appendChild(arrow);
+    cursor.appendChild(tag);
+    slideBox.appendChild(cursor);
+
+    var timeline = [];
+    var idx = 0;
+
+    // Build one slide blank; its text arrives as the cursor reaches it.
+    function buildSlide(slide, n, total) {
+      slideBox.textContent = '';
+      slideBox.appendChild(slideNo);
+      slideBox.appendChild(cursor);
+      slideNo.textContent = (theme.name || '').toUpperCase() + '  ·  ' + String(n + 1).padStart(2, '0');
+      var dark = slide.type === 'title' || slide.type === 'section' || slide.type === 'quote';
+      slideBox.style.background = '#' + (dark ? (theme.bg || '0b1220') : (theme.surface || 'ffffff'));
+      var pad = compEl('div', 'board-deck-pad');
+      slideBox.appendChild(pad);
+      navText.textContent = 'Slide ' + (n + 1) + ' of ' + total;
+      var items = [];
+
+      if (slide.kicker) {
+        var k = compEl('div', 'bds-kick', slide.kicker);
+        k.style.color = '#' + (dark ? (theme.accent2 || 'f4d35e') : (theme.accent || '1b9aaa'));
+        pad.appendChild(k);
+        items.push({ el: k, text: slide.kicker });
+      }
+      if (slide.type === 'title' || slide.type === 'section') {
+        var rule = compEl('div', 'bds-rule');
+        rule.style.background = '#' + (theme.accent2 || 'f4d35e');
+        pad.appendChild(rule);
+        var t = compEl('div', 'bds-title', '');
+        t.style.color = '#' + (theme.on_bg || 'ffffff');
+        pad.appendChild(t);
+        if (slide.title) items.push({ el: t, text: slide.title, typed: true });
+        if (slide.subtitle) {
+          var sub = compEl('div', 'bds-sub', '');
+          sub.style.color = '#' + (theme.on_bg || 'ffffff');
+          pad.appendChild(sub);
+          items.push({ el: sub, text: slide.subtitle, typed: true });
+        }
+        return items;
+      }
+      var head = compEl('div', 'bds-title', '');
+      head.style.color = '#' + (dark ? (theme.on_bg || 'fff') : (theme.ink || '12233b'));
+      pad.appendChild(head);
+      if (slide.title) items.push({ el: head, text: slide.title, typed: true });
+      var rule2 = compEl('div', 'bds-rule');
+      rule2.style.background = '#' + (theme.accent || '1b9aaa');
+      pad.appendChild(rule2);
+
+      if (slide.points && slide.points.length) {
+        var list = compEl('div', 'bds-list');
+        slide.points.forEach(function (p, i) {
+          var row = compEl('div', 'bds-list-row');
+          var num = compEl('span', 'bds-num', String(i + 1));
+          num.style.background = '#' + (theme.accent || '1b9aaa');
+          row.appendChild(num);
+          var h = compEl('div', 'bds-point', '');
+          h.style.color = '#' + (theme.ink || '12233b');
+          row.appendChild(h);
+          list.appendChild(row);
+          if (p.headline) items.push({ el: h, text: p.headline, typed: true });
+        });
+        pad.appendChild(list);
+      } else if (slide.steps && slide.steps.length) {
+        var st = compEl('div', 'bds-list');
+        slide.steps.forEach(function (s2, i) {
+          var row = compEl('div', 'bds-list-row');
+          var num = compEl('span', 'bds-num', String(i + 1));
+          num.style.background = '#' + (theme.accent || '1b9aaa');
+          row.appendChild(num);
+          var h = compEl('div', 'bds-point', '');
+          h.style.color = '#' + (theme.ink || '12233b');
+          row.appendChild(h);
+          st.appendChild(row);
+          if (s2.title) items.push({ el: h, text: s2.title, typed: true });
+        });
+        pad.appendChild(st);
+      } else if (slide.stats && slide.stats.length) {
+        var stats = compEl('div', 'bds-stats');
+        slide.stats.forEach(function (s3) {
+          var cell = compEl('div', 'bds-stat');
+          var v = compEl('div', 'bds-stat-v', '');
+          v.style.color = '#' + (theme.accent || '1b9aaa');
+          cell.appendChild(v);
+          cell.appendChild(compEl('div', 'bds-stat-l', s3.label || ''));
+          stats.appendChild(cell);
+          if (s3.value) items.push({ el: v, text: s3.value, typed: true });
+        });
+        pad.appendChild(stats);
+      } else if (slide.text) {
+        var q = compEl('div', 'bds-sub', '');
+        q.style.color = '#' + (theme.on_bg || 'fff');
+        pad.appendChild(q);
+        items.push({ el: q, text: slide.text, typed: true });
+      }
+      return items;
+    }
+
+    function moveCursorTo(el) {
+      var sr = slideBox.getBoundingClientRect();
+      var er = el.getBoundingClientRect();
+      cursor.style.transition = 'transform .18s ease-out,opacity .12s linear';
+      cursor.style.opacity = '1';
+      cursor.style.transform = 'translate(' + Math.round(er.left - sr.left) + 'px,' + Math.round(er.top - sr.top + er.height - 6) + 'px)';
+    }
+
+    function typeInto(item, done) {
+      var text = item.text;
+      moveCursorTo(item.el);
+      var i = 0;
+      function tick() {
+        item.el.textContent = text.slice(0, i);
+        i += 1;
+        if (i <= text.length) {
+          workBoard.docTimer = setTimeout(tick, 14);
+        } else {
+          item.el.textContent = text;
+          workBoard.docTimer = setTimeout(done, 110);
+        }
+      }
+      tick();
+    }
+
+    function nextSlide() {
+      if (idx >= slides.length) {
+        workBoard.docTimer = null;
+        cursor.style.opacity = '0';
+        return;
+      }
+      var n = idx++;
+      var items = buildSlide(slides[n], n, slides.length);
+      cursor.style.opacity = '0';
+      var i = 0;
+      function nextItem() {
+        if (i >= items.length) {
+          workBoard.docTimer = setTimeout(nextSlide, 900);
+          return;
+        }
+        var it = items[i++];
+        // Untyped elements (rules, numbering) are simply there; only real
+        // content is written by the cursor.
+        if (it.typed) {
+          typeInto(it, nextItem);
+        } else {
+          nextItem();
+        }
+      }
+      moveCursorTo(slideBox);
+      workBoard.docTimer = setTimeout(nextItem, 260);
+    }
+
+    nextSlide();
+  }
+
+  // ---- Work board: any file the agent made --------------------------------
+  // One entry point for every kind the preview API can return: a deck plays
+  // as slides, a plain sheet is written cell by cell, and every structured
+  // board (flowchart, wireframe, schema, brainstorm, retro, plan, document,
+  // SQL, image) is drawn by the same renderer the file preview uses, then
+  // revealed by one generic cursor carrying the agent's name.
+  var BOARD_STAGE_KINDS = ['flowchart', 'wireframe', 'schema', 'document', 'project_brief',
+                           'brainstorm', 'project_plan', 'retro', 'sql', 'image'];
+  var BOARD_KIND_LABEL = {
+    pptx: 'Slides', xlsx: 'Sheet', flowchart: 'Flowchart', wireframe: 'Wireframe',
+    schema: 'Database schema', document: 'Document', project_brief: 'Project brief',
+    brainstorm: 'Brainstorm', project_plan: 'Project plan', retro: 'Retro', sql: 'SQL schema',
+    image: 'Image'
+  };
+
+  function drawWorkBoardAny(doc, agent, mount) {
+    if (workBoard.docTimer) { clearTimeout(workBoard.docTimer); workBoard.docTimer = null; }
+    if (!doc) return;
+    if (doc.kind === 'pptx') { drawWorkBoardDeck(doc, agent, mount); return; }
+    if (doc.kind === 'xlsx' || (!doc.kind && (doc.headers || doc.rows))) { drawWorkBoardDoc(doc, agent, mount); return; }
+    drawWorkBoardStage(doc, agent, mount);
+  }
+
+  function drawWorkBoardStage(doc, agent, mount) {
+    mount.textContent = '';
+    var color = (agent && agent.profile_color) || '#7c5cff';
+    var agentName = (agent && agent.name) || 'agent';
+    var stage = compEl('div', 'board-file-stage');
+    var paper = compEl('div', 'board-file-paper');
+    stage.appendChild(paper);
+    mount.appendChild(stage);
+    var nav = compEl('div', 'board-deck-nav');
+    nav.appendChild(compEl('span', 'board-deck-info',
+      (BOARD_KIND_LABEL[doc.kind] || 'File') + (doc.title ? ' · ' + doc.title : '')));
+    mount.appendChild(nav);
+
+    var cursor = compEl('div', 'board-deck-cursor board-file-cursor');
+    cursor.style.color = color;
+    var arrow = compEl('span', 'board-deck-arrow');
+    arrow.innerHTML = '<svg width="13" height="15" viewBox="0 0 13 15" aria-hidden="true"><path d="M1.5 1.2 1.5 12.6 4.9 9.5 7 13.6 8.9 12.6 6.9 8.7 11.3 8.7Z" fill="currentColor" stroke="#fff" stroke-width="1.1"/></svg>';
+    var tag = compEl('span', 'board-deck-tag', agentName);
+    tag.style.background = color + '22';
+    tag.style.color = color;
+    cursor.appendChild(arrow);
+    cursor.appendChild(tag);
+
+    // The content is the file's own, already built; draw it with the same
+    // renderer as the preview, then reveal it as the cursor passes. The
+    // renderers clear the mount, so the cursor goes in after them.
+    if (doc.kind === 'image' && doc.data_url) {
+      var img = document.createElement('img');
+      img.className = 'file-preview-img';
+      img.src = doc.data_url;
+      img.alt = doc.filename || 'image';
+      img.style.cssText = 'width:100%;height:auto;display:block';
+      paper.appendChild(img);
+    } else {
+      if (doc.kind === 'flowchart' && doc.nodes) { renderFlowchartPreview(doc, paper); }
+      else if (doc.kind === 'wireframe' && doc.blocks) { renderWireframePreview(doc, paper); }
+      else if (doc.kind === 'schema' && doc.tables) { renderSchemaPreview(doc, paper); }
+      else if ((doc.kind === 'document' || doc.kind === 'project_brief') && doc.sections) { renderDocPreview(doc, paper); }
+      else if (doc.kind === 'brainstorm' && doc.groups) { renderBrainstormPreview(doc, paper); }
+      else if (doc.kind === 'project_plan' && doc.phases) { renderProjectPlanPreview(doc, paper); }
+      else if (doc.kind === 'retro' && (doc.went_well || doc.actions)) { renderRetroPreview(doc, paper); }
+      else if (doc.kind === 'sql' && typeof doc.text === 'string') { renderSqlPreview(doc, paper); }
+    }
+    paper.appendChild(cursor);
+
+    var targets = [];
+    paper.querySelectorAll('.fc-node, .wf-block, .sch-table, .doc-h, .doc-p, .doc-ul li, .bs-group, .pp-phase, .rt-col, .sql-code, .file-preview-img')
+      .forEach(function (n) { targets.push(n); });
+    if (!targets.length) targets.push(paper);
+    var i = 0;
+    function placeAt(node) {
+      var pr = paper.getBoundingClientRect();
+      var nr = node.getBoundingClientRect();
+      cursor.style.transition = 'transform .18s ease-out,opacity .12s linear';
+      cursor.style.opacity = '1';
+      cursor.style.transform = 'translate(' + Math.round(nr.left - pr.left) + 'px,' +
+        Math.round(nr.top - pr.top + Math.min(nr.height, 60)) + 'px)';
+      // Reveal: the element is already real, this only un-hides it.
+      node.style.opacity = '1';
+    }
+    // Long boards would take minutes to reveal node by node; a big document
+    // is revealed in bigger batches so the cursor stays a tour, not a wait.
+    var batch = Math.max(1, Math.ceil(targets.length / 40));
+    targets.forEach(function (n) { n.style.opacity = '0'; n.style.transition = 'opacity .22s linear'; });
+    function revealNext() {
+      for (var b = 0; b < batch && i < targets.length; b++) placeAt(targets[i++]);
+    }
+    revealNext();
+    function step() {
+      if (i >= targets.length) {
+        cursor.style.opacity = '0';
+        workBoard.docTimer = null;
+        return;
+      }
+      revealNext();
+      workBoard.docTimer = setTimeout(step, 130);
+    }
+    workBoard.docTimer = setTimeout(step, 160);
+  }
+
+  // The board shows the file the agent's run produced, as soon as it exists.
+  function workBoardShowDoc(att, agent) {
+    if (!att || !att.id || !state.workspace) return;
+    workBoard.docAtt = att;
+    var known = inlineSheets[att.id];
+    if (known && known.doc) {
+      workBoard.doc = known.doc;
+      renderWorkBoard(false);
+      return;
+    }
+    var token = API.getToken ? API.getToken() : null;
+    fetch(API.base + '/workspaces/' + state.workspace.id + '/agent-files/' + att.id + '/preview',
+      { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+      .then(function (r) { if (!r.ok) throw new Error('preview ' + r.status); return r.json(); })
+      .then(function (doc) {
+        if (!doc) return;
+        // Every kind the preview API knows how to return is board-showable;
+        // only a document with nothing in it is skipped.
+        if (doc.kind === 'pptx') {
+          if (!(doc.slides || []).length) return;
+        } else if (doc.kind === 'image') {
+          if (!doc.data_url) return;
+        } else if (BOARD_STAGE_KINDS.indexOf(doc.kind) !== -1) {
+          // structured board from the backend
+        } else if (!doc.headers && !doc.rows) {
+          return;
+        }
+        inlineSheets[att.id] = { doc: doc, agent: agent, played: true };
+        workBoard.doc = doc;
+        workBoard.docAtt = att;
+        renderWorkBoard(false);
+      })
+      .catch(function () { /* the chat file chip still works */ });
   }
 
   // Team mode card: every agent that @everyone put on the team, in its own
@@ -1739,7 +2597,7 @@
       var screen = $('workBoardScreen');
       var label = $('workBoardScreenLabel');
       if (!screen) return;
-      if (comp && (comp.status === 'active' || comp.status === 'starting') && comp.live_url) {
+      if (comp && (comp.status === 'active' || comp.status === 'starting') && comp.live_url && !workBoard.doc) {
         screen.innerHTML = '';
         var frame = document.createElement('iframe');
         frame.src = comp.live_url;
@@ -1790,6 +2648,10 @@
 
   function upsertAgentRun(runId, data) {
     if (!runId) return;
+    // @everyone is ONE team turn: the swarm card (goal, team, steps) is the
+    // only thing shown. The individual step runs are the team's work inside
+    // it, so they must not add their own "agent is working" rows.
+    if (data.swarm_run_id) return;
     var status = String(data.status || '').toLowerCase();
     var active = status === 'running' || status === 'queued';
     if (active) {
@@ -1874,7 +2736,10 @@
     }
   }
 
+  // Clock: thinking rows keep counting while a run is in flight, and the
+  // computer panel's awake time stays honest without reopening it.
   setInterval(function () {
+    if ($('computerPanel') && !$('computerPanel').hidden) refreshComputerPanel();
     var container = $('messages');
     if (workBoard.runId) renderWorkBoard(false);
     if (!container || !Object.keys(state.agentRuns).length) return;
@@ -2095,7 +2960,7 @@
           var teamInfo = {
             agent_id: swarm.rowId ? (state.agentRuns[swarm.rowId] || {}).agent_id : null,
             status: swarmStatus,
-            prompt: '@everyone ' + cleanTaskText(swarm.goal),
+            prompt: '@everyone ' + swarmGoalText(swarm.goal),
             tools_used: [],
             steps: swarm.steps.slice(),
             team: { members: swarm.members },
@@ -2166,11 +3031,14 @@
         if (msg.conversation_id && String(msg.conversation_id) !== String(state.activeChannelId)) return;
         // A reply message from an agent ends its thinking row. On success the
         // engine broadcasts this as a plain message event (no run status),
-        // so clear any thinking row by this agent here.
+        // so clear any thinking row by this agent here. A team's members post
+        // through the team card, which the swarm_run event ends.
         if (state.agentBySystemUser[msg.author_id]) {
           var agentId = state.agentBySystemUser[msg.author_id].id;
           Object.keys(state.agentRuns).forEach(function (rid) {
-            if (String(state.agentRuns[rid].agent_id) === String(agentId)) {
+            var rowInfo = state.agentRuns[rid];
+            if (rowInfo.team || rowInfo.swarm_run_id) return;
+            if (String(rowInfo.agent_id) === String(agentId)) {
               finishWorkBoard(rid, 'succeeded');
               delete state.agentRuns[rid];
             }
@@ -2184,9 +3052,17 @@
           // docs, screenshots…): open them straight away in the right-side
           // board preview so whatever the user asked for is on screen.
           if (state.agentBySystemUser[msg.author_id] && msg.attachments && msg.attachments.length) {
+            var msgAgent = agentById(state.agentBySystemUser[msg.author_id].id);
             msg.attachments.forEach(function (att) {
-              if (att && att.id) openFilePreview(att);
+              if (!att || !att.id) return;
+              openFilePreview(att);
+              // The board's screen shows the file, not the steps that made it.
+              if (workBoard.runId && att && att.id) {
+                workBoardShowDoc(att, msgAgent);
+              }
             });
+            // The agent's computer shows the file it just made.
+            noteComputerDoc(msg);
           }
         }
       }
@@ -2443,6 +3319,8 @@
       var msg = computerStatusLabel();
       if (comp && comp.last_error) msg = comp.last_error;
       screenText.textContent = msg;
+      // The document surface takes the page when a real file is shown.
+      if (computerDoc.doc) screenText.hidden = true;
     }
     if (awakeEl) {
       // Real numbers only: awake time since the computer started and what is
@@ -2466,8 +3344,12 @@
     }
     if (pageEl) {
       var old = pageEl.querySelector('.computer-live-frame');
+      var docEl = $('computerDoc');
       if (running && comp.live_url) {
+        // A live provider view wins over the document surface: it is the real
+        // screen. The document stays available the moment the run stops.
         screenText.hidden = true;
+        if (docEl) docEl.hidden = true;
         if (!old || old.getAttribute('src') !== comp.live_url) {
           if (old) old.remove();
           var frame = document.createElement('iframe');
@@ -2483,9 +3365,13 @@
         if (titleEl) titleEl.textContent = agent.name + '’s computer';
       } else {
         if (old) old.remove();
-        screenText.hidden = false;
-        if (addrUrlEl) addrUrlEl.textContent = 'about:blank';
-        if (titleEl) titleEl.textContent = 'about:blank';
+        // With a real file on screen the document surface is the page; the
+        // status sentence only takes over when there is nothing to show.
+        var hasDoc = !!(computerDoc.doc && docEl);
+        screenText.hidden = hasDoc;
+        if (docEl) docEl.hidden = !computerDoc.doc;
+        if (addrUrlEl) addrUrlEl.textContent = hasDoc ? (computerDoc.doc.filename || 'file') : 'about:blank';
+        if (titleEl) titleEl.textContent = hasDoc ? (computerDoc.doc.filename || 'file') : 'about:blank';
       }
     }
     if (dotEl && statusTextEl) {
@@ -2675,6 +3561,7 @@
       agentSel.addEventListener('change', function () {
         computerState.agentId = agentSel.value || null;
         computerState.activityAt = 0;
+        computerDocClear();
         renderComputerAgentLive();
         loadAgentComputer();
       });
@@ -2688,6 +3575,15 @@
         if (!panelEl.hidden) {
           renderComputerAgentLive();
           loadAgentComputer();
+          // Show the newest agent file already in this conversation, so the
+          // panel is not blank when it is opened after the run finished.
+          for (var k = state.messages.length - 1; k >= 0; k--) {
+            var m = state.messages[k];
+            if (m && m.attachments && m.attachments.length && state.agentBySystemUser[m.author_id]) {
+              noteComputerDoc(m);
+              break;
+            }
+          }
         }
       }).observe(panelEl, { attributes: true, attributeFilter: ['hidden'] });
     }
@@ -3971,6 +4867,13 @@
         tools: [],
         is_active: true,
       };
+      // The character and colour picked in the create view are the agent's
+      // profile; without them every agent falls back to "blob" + default.
+      var picker = window.AgentArenaPicker;
+      if (picker) {
+        if (picker.character()) payload.character = picker.character();
+        if (picker.color()) payload.profile_color = picker.color();
+      }
       if (modeEl && modeEl.value === 'Auto') payload.respond_mode = 'always';
       API.createAgent(state.workspace.id, payload).then(function (agent) {
         toast('Agent "' + agent.name + '" created');
@@ -4046,6 +4949,212 @@
     if (brainBtn) brainBtn.addEventListener('click', function () { loadBrain(); }, true);
   }
 
+  // ---------------- company-policy store (Brain left tree) ----------------
+
+  var policyOpen = false;
+
+  function formatFileSize(bytes) {
+    var n = Number(bytes) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function policyStatusLabel(doc) {
+    var status = String(doc.status || '');
+    if (status === 'ready') return doc.error ? 'Stored · text not indexed' : 'Indexed';
+    if (status === 'failed') return 'Failed';
+    return 'Processing…';
+  }
+
+  function renderPolicyList(docs) {
+    var list = $('policyList');
+    var count = $('policyTreeCount');
+    if (count) count.textContent = String(docs.length);
+    if (!list) return;
+    list.innerHTML = '';
+    if (!docs.length) {
+      var empty = document.createElement('div');
+      empty.className = 'policy-empty';
+      empty.textContent = 'No policy files yet. Upload the documents the assistant should answer from.';
+      list.appendChild(empty);
+      return;
+    }
+    docs.forEach(function (doc) {
+      var item = document.createElement('div');
+      item.className = 'policy-item';
+
+      var main = document.createElement('div');
+      main.className = 'policy-item-main';
+      var name = document.createElement('div');
+      name.className = 'policy-item-name';
+      name.textContent = doc.title || doc.original_filename || 'Document';
+      var meta = document.createElement('div');
+      meta.className = 'policy-item-meta';
+      meta.textContent = policyStatusLabel(doc) + ' · ' + formatFileSize(doc.size_bytes);
+      main.appendChild(name);
+      main.appendChild(meta);
+
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'policy-item-del';
+      del.setAttribute('aria-label', 'Remove ' + (doc.title || doc.original_filename || 'document'));
+      del.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+      del.addEventListener('click', function () {
+        del.disabled = true;
+        API.deleteDocument(state.workspace.id, doc.id).then(function () {
+          return loadPolicyDocuments();
+        }).catch(function (err) {
+          del.disabled = false;
+          if (typeof toast === 'function') toast(err.message || 'Could not remove the file');
+        });
+      });
+
+      item.appendChild(main);
+      item.appendChild(del);
+      list.appendChild(item);
+    });
+  }
+
+  function loadPolicyDocuments() {
+    if (!state.workspace) return Promise.resolve([]);
+    return API.listPolicyDocuments(state.workspace.id).then(function (docs) {
+      renderPolicyList(docs || []);
+      return docs || [];
+    }).catch(function (err) {
+      var list = $('policyList');
+      if (list) {
+        list.innerHTML = '';
+        var box = document.createElement('div');
+        box.className = 'policy-empty';
+        box.textContent = err.message || 'Could not load the policy files.';
+        list.appendChild(box);
+      }
+      return [];
+    });
+  }
+
+  function setPolicyOpen(open) {
+    policyOpen = !!open;
+    var panel = $('policyPanel');
+    var row = $('policyTreeRow');
+    if (panel) panel.hidden = !policyOpen;
+    if (row) row.setAttribute('aria-expanded', policyOpen ? 'true' : 'false');
+    if (policyOpen) loadPolicyDocuments();
+  }
+
+  function wirePolicyStore() {
+    var row = $('policyTreeRow');
+    if (row) row.addEventListener('click', function () { setPolicyOpen(!policyOpen); });
+    var close = $('policyClose');
+    if (close) close.addEventListener('click', function () { setPolicyOpen(false); });
+
+    var input = $('policyFileInput');
+    var label = $('policyUploadLabel');
+    if (input && label) {
+      input.addEventListener('change', function () {
+        var files = Array.prototype.slice.call(input.files || []);
+        input.value = '';
+        if (!files.length || !state.workspace) return;
+        label.classList.add('busy');
+        var chain = Promise.resolve();
+        files.forEach(function (file) {
+          chain = chain.then(function () {
+            return API.uploadDocument(state.workspace.id, file, { scope: 'policy' }).catch(function (err) {
+              if (typeof toast === 'function') toast((file.name || 'File') + ': ' + (err.message || 'upload failed'));
+            });
+          });
+        });
+        chain.then(function () {
+          label.classList.remove('busy');
+          loadPolicyDocuments();
+        });
+      });
+    }
+  }
+
+  // ---------------- floating assistant chat (company policy) ----------------
+
+  var subchatHistory = [];
+  var subchatBusy = false;
+
+  function subchatAppend(role, text, sources) {
+    var body = $('subchatBody');
+    if (!body) return null;
+    var msg = document.createElement('div');
+    msg.className = 'subchat-msg ' + (role === 'user' ? 'subchat-user' : role === 'error' ? 'subchat-err' : 'subchat-bot');
+    msg.textContent = text;
+    if (sources && sources.length) {
+      var row = document.createElement('div');
+      row.className = 'subchat-sources';
+      sources.forEach(function (source) {
+        var chip = document.createElement('span');
+        chip.className = 'subchat-source';
+        chip.title = source.document_title || '';
+        chip.textContent = source.document_title || 'Document';
+        row.appendChild(chip);
+      });
+      msg.appendChild(row);
+    }
+    body.appendChild(msg);
+    body.scrollTop = body.scrollHeight;
+    return msg;
+  }
+
+  function subchatSetOpen(open) {
+    var panel = $('subchat');
+    var fab = $('subchatFab');
+    if (panel) panel.hidden = !open;
+    if (fab) fab.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      var input = $('subchatInput');
+      if (input) { try { input.focus(); } catch (e) {} }
+    }
+  }
+
+  function wireSubchat() {
+    var fab = $('subchatFab');
+    var close = $('subchatClose');
+    var form = $('subchatForm');
+    var input = $('subchatInput');
+    var send = $('subchatSend');
+    if (fab) fab.addEventListener('click', function () {
+      var panel = $('subchat');
+      subchatSetOpen(!panel || panel.hidden);
+    });
+    if (close) close.addEventListener('click', function () { subchatSetOpen(false); });
+    if (!form || !input) return;
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var text = input.value.trim();
+      if (!text || subchatBusy) return;
+      if (!state.workspace) {
+        subchatAppend('error', 'No workspace is loaded yet. Open a workspace and try again.');
+        return;
+      }
+      input.value = '';
+      subchatBusy = true;
+      if (send) send.disabled = true;
+      subchatAppend('user', text);
+      var thinking = subchatAppend('bot', 'Checking the company policy…');
+      if (thinking) thinking.classList.add('subchat-thinking');
+      API.policyChat(state.workspace.id, text, subchatHistory).then(function (reply) {
+        if (thinking) thinking.remove();
+        subchatAppend('bot', (reply && reply.answer) || 'No answer returned.', (reply && reply.sources) || []);
+        subchatHistory.push({ role: 'user', content: text });
+        if (reply && reply.answer) subchatHistory.push({ role: 'assistant', content: reply.answer });
+        if (subchatHistory.length > 20) subchatHistory = subchatHistory.slice(-20);
+      }).catch(function (err) {
+        if (thinking) thinking.remove();
+        subchatAppend('error', err && err.message ? err.message : 'The assistant could not answer.');
+      }).then(function () {
+        subchatBusy = false;
+        if (send) send.disabled = false;
+        input.focus();
+      });
+    });
+  }
+
   // ---------------- bootstrap ----------------
 
   function seedDemoIfEmpty(wsId) {
@@ -4069,6 +5178,19 @@
       return;
     }
     ensureBanner();
+    // Returning from an OAuth connect: the backend redirects here with the
+    // real outcome, so report it and open Settings on the integrations list.
+    var params0 = new URLSearchParams(location.search);
+    if (params0.get('provider') && params0.get('status')) {
+      var okConn = params0.get('status') === 'connected';
+      setTimeout(function () {
+        toast(okConn
+          ? params0.get('provider') + ' connected'
+          : 'Could not connect ' + params0.get('provider') + ': ' + (params0.get('message') || 'unknown error'));
+        openSettings();
+      }, 600);
+      history.replaceState(null, '', location.pathname);
+    }
     wireNav();
     wireSend();
     wireFilePreview();
@@ -4079,9 +5201,12 @@
     wireTaskCreate();
     wireFileUpload();
     wireMembersOpen();
+    wirePolicyStore();
+    wireSubchat();
     wireCreateMenuLive();
     wireComputerLive();
     wireWorkBoard();
+    wireProfileMenu();
 
     setOfflineBanner('Connecting to backend at ' + API.base + ' …');
     API.health().then(function () {
@@ -4090,8 +5215,8 @@
       var params = new URLSearchParams(location.search);
       var fromUrl = params.get('workspace');
       if (fromUrl) API.setWorkspace(fromUrl);
-      var saved = API.getWorkspace();
-      var load = saved ? API.getWorkspace(saved).catch(function () { return null; }) : Promise.resolve(null);
+      var savedId = API.getWorkspace();
+      var load = savedId ? API.getWorkspaceById(savedId).catch(function () { return null; }) : Promise.resolve(null);
       return load.then(function (ws) {
         if (ws && ws.id) return ws;
         return API.listWorkspaces().then(function (list) {
@@ -4137,7 +5262,7 @@
   var navApplying = false;
 
   function currentTopView() {
-    var views = ['agentView', 'brainView', 'calView'];
+    var views = ['agentView', 'brainView', 'calView', 'settingsView'];
     for (var i = 0; i < views.length; i++) {
       var elx = $(views[i]);
       if (elx && !elx.hidden) return views[i];
@@ -4177,7 +5302,7 @@
   }
 
   function showOnlyView(viewId) {
-    ['channelView', 'agentView', 'brainView', 'calView'].forEach(function (id) {
+    ['channelView', 'agentView', 'brainView', 'calView', 'settingsView'].forEach(function (id) {
       var elx = $(id);
       if (elx) elx.hidden = id !== viewId;
     });
@@ -4206,6 +5331,7 @@
       } else if (entry.type === 'view') {
         showOnlyView(entry.id);
         if (entry.id === 'brainView') loadBrain();
+        if (entry.id === 'settingsView') loadSettingsIntegrations();
       }
     } finally {
       navApplying = false;
@@ -4328,7 +5454,243 @@
   }
 
 
-  // ---------------- Create menu (rail) / DM / Routine / Browse / People / Members ----------------
+  // ---------------- profile menu + settings (integrations) ----------------
+
+  function signOut() {
+    try { localStorage.removeItem('aa.authToken'); } catch (e) {}
+    try { localStorage.removeItem('aa.workspaceId'); } catch (e) {}
+    location.replace('login-page/index.html');
+  }
+
+  function openProfileMenu() {
+    var menu = $('profileMenu');
+    var foot = $('userFoot');
+    if (!menu || !foot) return;
+    // Fill from the real signed-in user.
+    var me = state.me || {};
+    var name = me.display_name || 'You';
+    var av = $('profileMenuAvatar');
+    if (av) av.textContent = initials(name);
+    var nameEl = $('profileMenuName');
+    if (nameEl) nameEl.textContent = name;
+    var subEl = $('profileMenuSub');
+    if (subEl) {
+      var role = membershipRole() || 'Member';
+      subEl.textContent = (state.workspace ? state.workspace.name : 'Workspace') + ' · ' + role;
+    }
+    var footAvatar = document.querySelector('.user-foot .user-avatar');
+    if (footAvatar && av) av.style.background = footAvatar.style.background || '';
+
+    var rect = foot.getBoundingClientRect();
+    var width = 272;
+    menu.hidden = false;
+    var height = menu.offsetHeight || 230;
+    var left = Math.min(rect.left, window.innerWidth - width - 12);
+    var top = rect.top - height - 8;
+    if (top < 8) top = rect.bottom + 8;
+    menu.style.left = Math.max(8, left) + 'px';
+    menu.style.top = top + 'px';
+    foot.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeProfileMenu() {
+    var menu = $('profileMenu');
+    var foot = $('userFoot');
+    if (menu) menu.hidden = true;
+    if (foot) foot.setAttribute('aria-expanded', 'false');
+  }
+
+  function membershipRole() {
+    var me = state.me;
+    if (!me || !state.members) return '';
+    var mine = state.members.filter(function (m) { return m.user_id === me.user_id; })[0];
+    return mine ? String(mine.role || '') : '';
+  }
+
+  function wireProfileMenu() {
+    var foot = $('userFoot');
+    var menu = $('profileMenu');
+    if (foot && !foot.dataset.wired) {
+      foot.dataset.wired = '1';
+      foot.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (menu && menu.hidden) openProfileMenu(); else closeProfileMenu();
+      });
+      foot.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); foot.click(); }
+      });
+    }
+    document.addEventListener('click', function (e) {
+      if (menu && !menu.hidden && !menu.contains(e.target) && !(foot && foot.contains(e.target))) {
+        closeProfileMenu();
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeProfileMenu();
+      if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); openSettings(); }
+    });
+    var settingsBtn = $('profileSettingsBtn');
+    if (settingsBtn) settingsBtn.addEventListener('click', function () { closeProfileMenu(); openSettings(); });
+    var signOutBtn = $('profileSignOutBtn');
+    if (signOutBtn) signOutBtn.addEventListener('click', signOut);
+    var settingsSignOut = $('settingsSignOutBtn');
+    if (settingsSignOut) settingsSignOut.addEventListener('click', signOut);
+    var back = $('settingsBack');
+    if (back) back.addEventListener('click', function () { navGo(-1); });
+    // Integrations page controls: filters, search, account tab.
+    var filters = $('settingsFilters');
+    if (filters && !filters.dataset.wired) {
+      filters.dataset.wired = '1';
+      filters.addEventListener('click', function (e) {
+        var b = e.target.closest('.settings-filter');
+        if (!b) return;
+        filters.querySelectorAll('.settings-filter').forEach(function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+        settingsState.filter = b.getAttribute('data-filter') || 'all';
+        renderSettingsIntegrations();
+      });
+    }
+    var search = $('settingsSearch');
+    if (search && !search.dataset.wired) {
+      search.dataset.wired = '1';
+      search.addEventListener('input', function () {
+        settingsState.query = search.value.trim();
+        renderSettingsIntegrations();
+      });
+    }
+    var tabs = document.querySelectorAll('.settings-tab');
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        tabs.forEach(function (t) { t.classList.remove('active'); });
+        tab.classList.add('active');
+        var name = tab.getAttribute('data-tab');
+        var integ = $('settingsIntegrations');
+        var acct = $('settingsAccount');
+        if (integ) integ.hidden = name !== 'integrations';
+        if (acct) acct.hidden = name !== 'account';
+      });
+    });
+  }
+
+  function openSettings() {
+    navPush({ type: 'view', id: 'settingsView' });
+    applyNavEntry({ type: 'view', id: 'settingsView' });
+  }
+
+  // Integration rows: the catalogue comes from the backend registry, the
+  // status from what is really connected in this workspace.
+  var settingsState = { providers: [], connected: {}, filter: 'all', query: '', loaded: false };
+
+  function loadSettingsIntegrations() {
+    if (!state.workspace) return Promise.resolve();
+    var list = $('settingsIntegrationsList');
+    if (list && !settingsState.loaded) list.innerHTML = '<div class="settings-loading">Loading apps…</div>';
+    return Promise.all([
+      API.integrationProviders().catch(function () { return []; }),
+      API.listIntegrations(state.workspace.id).catch(function () { return []; }),
+    ]).then(function (res) {
+      settingsState.providers = res[0] || [];
+      settingsState.connected = {};
+      (res[1] || []).forEach(function (it) {
+        if (it && it.provider && String(it.status) === 'connected') settingsState.connected[it.provider] = it;
+      });
+      settingsState.loaded = true;
+      renderSettingsIntegrations();
+      fillSettingsAccount();
+    });
+  }
+
+  function fillSettingsAccount() {
+    var me = state.me || {};
+    var nameEl = $('settingsAccountName');
+    if (nameEl) nameEl.textContent = me.display_name || 'You';
+    var wsEl = $('settingsAccountWorkspace');
+    if (wsEl) wsEl.textContent = state.workspace ? state.workspace.name : '—';
+    var roleEl = $('settingsAccountRole');
+    if (roleEl) roleEl.textContent = membershipRole() || 'Member';
+  }
+
+  function renderSettingsIntegrations() {
+    var list = $('settingsIntegrationsList');
+    if (!list) return;
+    list.innerHTML = '';
+    var providers = settingsState.providers.slice();
+    if (!providers.length) {
+      list.appendChild(el('div', 'settings-loading', 'Could not load the app catalogue from the backend.'));
+      return;
+    }
+    var q = settingsState.query.toLowerCase();
+    providers = providers.filter(function (p) {
+      var connected = !!settingsState.connected[p.slug];
+      if (settingsState.filter === 'connected' && !connected) return false;
+      if (settingsState.filter === 'not' && connected) return false;
+      if (q && (p.name + ' ' + (p.category || '') + ' ' + (p.description || '')).toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+    if (!providers.length) {
+      list.appendChild(el('div', 'settings-loading', 'No apps match this filter.'));
+      return;
+    }
+    var groups = {};
+    providers.forEach(function (p) {
+      var g = p.category || 'Other';
+      (groups[g] = groups[g] || []).push(p);
+    });
+    var CATEGORY_LABELS = {
+      email: 'Email and calendar', chat: 'Chat', crm: 'CRM and sales', support: 'Support and on-call',
+      project: 'Projects and tasks', files: 'Docs, sheets and files', billing: 'Billing',
+      code: 'Code and data', design: 'Design and marketing', calendar: 'Email and calendar',
+      meetings: 'Meetings and calls', data: 'Code and data', marketing: 'Design and marketing',
+    };
+    Object.keys(groups).sort().forEach(function (g) {
+      var label = CATEGORY_LABELS[g] || (g.charAt(0).toUpperCase() + g.slice(1));
+      list.appendChild(el('div', 'settings-group-label', label));
+      groups[g].forEach(function (p) { list.appendChild(integrationRow(p)); });
+    });
+  }
+
+  function integrationRow(provider) {
+    var connected = settingsState.connected[provider.slug];
+    var row = el('div', 'settings-row');
+    var app = el('div', 'settings-app');
+    var icon = el('span', 'settings-app-icon', (provider.name || '?').trim().charAt(0).toUpperCase());
+    icon.style.background = '#5b6a84';
+    app.appendChild(icon);
+    app.appendChild(el('span', 'settings-app-name', provider.name || provider.slug));
+    row.appendChild(app);
+    row.appendChild(el('div', 'settings-cap', provider.description || ''));
+    row.appendChild(el('div', 'settings-status' + (connected ? ' connected' : ''), connected ? 'Connected' : 'Not connected'));
+    var btn = el('button', 'settings-connect-btn' + (connected ? ' disconnect' : ''), connected ? 'Disconnect' : 'Connect');
+    btn.type = 'button';
+    btn.addEventListener('click', function () { toggleIntegration(provider, connected, btn); });
+    row.appendChild(btn);
+    return row;
+  }
+
+  function toggleIntegration(provider, connected, btn) {
+    if (!state.workspace) return;
+    if (connected) {
+      btn.disabled = true;
+      API.deleteIntegration(state.workspace.id, connected.id).then(function () {
+        toast(provider.name + ' disconnected');
+        settingsState.loaded = false;
+        loadSettingsIntegrations();
+      }).catch(function (e) { btn.disabled = false; toast(e.message); });
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '…';
+    API.startOAuth(state.workspace.id, provider.slug, location.href).then(function (r) {
+      // Real OAuth: the provider's own consent page decides what is granted.
+      if (r && r.authorize_url) location.href = r.authorize_url;
+      else { btn.disabled = false; btn.textContent = 'Connect'; toast('The backend did not return an authorize URL'); }
+    }).catch(function (e) {
+      btn.disabled = false;
+      btn.textContent = 'Connect';
+      toast('Could not start connecting: ' + e.message);
+    });
+  }
+
 
   function openCreateMenuFrom(anchorEl) {
     var menu = $('createMenu');
@@ -4704,8 +6066,13 @@
       row.setAttribute('aria-label', (linked ? 'Remove ' : 'Add ') + agent.name + ' from this channel');
       var av = document.createElement('span');
       av.className = 'members-agent-av';
-      av.textContent = initials(agent.name);
-      av.style.cssText = 'background:' + (agent.profile_color || '#7c5cff') + '33;border:2px solid ' + (agent.profile_color || '#7c5cff') + ';border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px';
+      var memImg = characterImg(agent);
+      if (memImg) {
+        av.innerHTML = '<img class="agent-avatar-img" src="' + memImg + '" alt="">';
+      } else {
+        av.textContent = initials(agent.name);
+      }
+      av.style.cssText = 'background:' + (agent.profile_color || '#7c5cff') + '33;border:2px solid ' + (agent.profile_color || '#7c5cff') + ';border-radius:50%;overflow:hidden;display:grid;place-items:center;font-weight:700;font-size:13px';
       var text = document.createElement('span');
       text.className = 'members-agent-text';
       var nm = document.createElement('span');
@@ -4757,7 +6124,12 @@
       if (!agent) return;
       var av = document.createElement('span');
       av.className = 'stack-av';
-      av.textContent = initials(agent.name);
+      var stackImg = characterImg(agent);
+      if (stackImg) {
+        av.innerHTML = '<img class="agent-avatar-img" src="' + stackImg + '" alt="">';
+      } else {
+        av.textContent = initials(agent.name);
+      }
       av.title = agent.name;
       stack.appendChild(av);
     });
@@ -4908,5 +6280,19 @@
     navBack: function () { navGo(-1); },
     navForward: function () { navGo(1); },
     navHistory: function () { return navHistory.slice(); },
+    // Debug hook: show a file on the work board the same way a finished run
+    // does, so the board can be checked without re-running an agent.
+    showBoardFile: function (attId) {
+      var found = null;
+      state.messages.forEach(function (m) {
+        (m.attachments || []).forEach(function (a) { if (a && String(a.id) === String(attId)) found = a; });
+      });
+      if (!found) return false;
+      workBoard.runId = workBoard.runId || 'debug-board';
+      var agent = agentById(workBoard.agentId) || (state.agents || [])[0] || null;
+      workBoardShowDoc(found, agent);
+      showSidePane('board');
+      return true;
+    },
   };
 })();

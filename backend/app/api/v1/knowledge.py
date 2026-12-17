@@ -16,13 +16,14 @@ from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile,
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db
-from app.models.knowledge import DocumentStatus
+from app.models.knowledge import BrainScope, DocumentStatus
 from app.models.workspace import User
 from app.schemas.knowledge import (
     ChunkOut,
     DocumentOut,
     DocumentUpdate,
     EntityOut,
+    PolicyChatRequest,
     SearchResponse,
     TextDocumentCreate,
 )
@@ -43,6 +44,8 @@ async def upload_document(
     title: str = Form(default=""),
     folder: str = Form(default=""),
     tags: str = Form(default=""),
+    # "policy" files a document in the assistant's company-policy store.
+    scope: BrainScope = Form(default=BrainScope.GENERAL),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -58,6 +61,7 @@ async def upload_document(
         title=title,
         folder=folder,
         tags=tag_list,
+        scope=scope,
     )
 
 
@@ -122,6 +126,26 @@ async def list_documents(
     documents, total = await svc.list_documents(
         db, workspace_id, current_user,
         search=search, status=doc_status, folder=folder, limit=limit, offset=offset,
+    )
+    response.headers["X-Total-Count"] = str(total)
+    return [DocumentOut.model_validate(d) for d in documents]
+
+
+@router.get("/workspaces/{workspace_id}/brain/policy/documents")
+async def list_policy_documents(
+    workspace_id: uuid.UUID,
+    response: Response,
+    search: str | None = Query(default=None),
+    doc_status: DocumentStatus | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Company-policy store that the assistant chat retrieves from."""
+    documents, total = await svc.list_documents(
+        db, workspace_id, current_user,
+        search=search, status=doc_status, limit=limit, offset=offset, scope=BrainScope.POLICY,
     )
     response.headers["X-Total-Count"] = str(total)
     return [DocumentOut.model_validate(d) for d in documents]
@@ -203,6 +227,19 @@ async def reprocess_document(
     db: AsyncSession = Depends(get_db),
 ):
     return await svc.reprocess_document(db, workspace_id, current_user, document_id)
+
+
+@router.post("/workspaces/{workspace_id}/brain/policy/chat")
+async def policy_chat(
+    workspace_id: uuid.UUID,
+    payload: PolicyChatRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The floating assistant chat: answers grounded in the company-policy store."""
+    return await svc.policy_chat(
+        db, workspace_id, current_user, payload.message, history=payload.history
+    )
 
 
 # ---------------- Search ----------------

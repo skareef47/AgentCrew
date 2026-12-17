@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>happy — demo group | AgentCrew</title>
-<link rel="stylesheet" href="styles.css?v=1797600006" />
+<link rel="stylesheet" href="styles.css?v=1797700010" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 </head>
@@ -137,7 +137,7 @@
 
     <div class="side-spacer"></div>
 
-    <div class="user-foot">
+    <div class="user-foot" id="userFoot" role="button" tabindex="0" aria-haspopup="menu" aria-expanded="false">
       <div class="user-avatar">Y</div>
       <div class="user-meta">
         <div class="user-name">You</div>
@@ -146,6 +146,28 @@
       <span class="signal-bars" title="Online" aria-label="Online">
         <i></i><i></i><i></i><i></i><i></i>
       </span>
+    </div>
+    <div class="profile-menu" id="profileMenu" role="menu" hidden>
+      <div class="profile-menu-head">
+        <div class="user-avatar profile-menu-avatar" id="profileMenuAvatar">Y</div>
+        <div class="profile-menu-id">
+          <div class="profile-menu-name" id="profileMenuName">You</div>
+          <div class="profile-menu-sub" id="profileMenuSub">AgentPark · Member</div>
+        </div>
+      </div>
+      <div class="profile-menu-status-row">
+        <span class="profile-status-dot"></span>
+        <span class="profile-menu-status" id="profileMenuStatus">Online</span>
+      </div>
+      <button type="button" class="profile-menu-item" id="profileSettingsBtn" role="menuitem">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg>
+        Settings
+        <span class="profile-menu-hint">Ctrl+,</span>
+      </button>
+      <button type="button" class="profile-menu-item danger" id="profileSignOutBtn" role="menuitem">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+        Sign out
+      </button>
     </div>
   </aside>
 
@@ -530,6 +552,21 @@
               </div>
               <div class="computer-screen-page">
                 <p class="computer-screen-text" id="computerScreenText" hidden>No agent selected.</p>
+                <div class="computer-doc" id="computerDoc" hidden>
+                  <div class="computer-doc-bar">
+                    <span class="computer-doc-tile" id="computerDocTile">X</span>
+                    <span class="computer-doc-name" id="computerDocName"></span>
+                    <span class="computer-doc-state" id="computerDocState"></span>
+                    <span class="computer-screen-dots"><i></i><i></i><i></i></span>
+                  </div>
+                  <div class="computer-doc-tabs" id="computerDocTabs"></div>
+                  <div class="computer-doc-formula">
+                    <span class="computer-doc-ref" id="computerDocRef">A1</span>
+                    <span class="computer-doc-fx">fx</span>
+                    <span class="computer-doc-value" id="computerDocValue"></span>
+                  </div>
+                  <div class="computer-doc-grid" id="computerDocGrid"></div>
+                </div>
               </div>
             </div>
           </div>
@@ -661,6 +698,24 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="3.5"/><path d="M4 20c.8-3.2 3.2-5 6-5 1.2 0 2.3.3 3.2.9"/></svg>
                 People &amp; agents <span class="tree-count">1</span>
               </button>
+              <button class="brain-tree-row" data-tree="policy" id="policyTreeRow" aria-expanded="false">
+                <span class="tree-chev">›</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+                Company policy <span class="tree-count" id="policyTreeCount">0</span>
+              </button>
+            </div>
+            <div class="policy-panel" id="policyPanel" hidden>
+              <div class="policy-panel-head">
+                <span>Company policy</span>
+                <button type="button" class="policy-close" id="policyClose" aria-label="Close">&times;</button>
+              </div>
+              <p class="policy-note">Only the assistant chat reads these documents. Video files are not accepted.</p>
+              <label class="policy-upload" id="policyUploadLabel">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M6 10l6-6 6 6"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+                Upload file
+                <input type="file" id="policyFileInput" multiple hidden />
+              </label>
+              <div class="policy-list" id="policyList"><div class="policy-empty">Loading…</div></div>
             </div>
             <div class="brain-left-foot">
               <button class="brain-foot-link" id="brainAllPages">All pages</button>
@@ -728,6 +783,48 @@
             <button type="button" class="brain-back" id="brainBack">← Back to channel</button>
           </aside>
         </div>
+      </div>
+
+      <!-- ============ SETTINGS VIEW (Integrations / plugins) ============ -->
+      <div class="settings-view" id="settingsView" hidden>
+        <div class="settings-head">
+          <div>
+            <h2>Settings</h2>
+            <p>Connect your accounts so agents can use them for you. They change something only after you confirm.</p>
+          </div>
+          <button type="button" class="settings-back" id="settingsBack">← Back to channel</button>
+        </div>
+        <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+          <button type="button" class="settings-tab active" data-tab="integrations" role="tab">Integrations</button>
+          <button type="button" class="settings-tab" data-tab="account" role="tab">Account</button>
+        </div>
+
+        <section class="settings-pane" id="settingsIntegrations" role="tabpanel">
+          <div class="settings-toolbar">
+            <div class="settings-filters" id="settingsFilters" role="group" aria-label="Filter apps">
+              <button type="button" class="settings-filter active" data-filter="all">All</button>
+              <button type="button" class="settings-filter" data-filter="connected">Connected</button>
+              <button type="button" class="settings-filter" data-filter="not">Not connected</button>
+            </div>
+            <div class="settings-search">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa1af" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input type="text" id="settingsSearch" placeholder="Search apps" autocomplete="off" />
+            </div>
+          </div>
+          <div class="settings-table-head">
+            <span>App</span><span>What your agents can do</span><span>Status</span><span></span>
+          </div>
+          <div class="settings-list" id="settingsIntegrationsList">
+            <div class="settings-loading" id="settingsLoading">Loading apps…</div>
+          </div>
+        </section>
+
+        <section class="settings-pane" id="settingsAccount" role="tabpanel" hidden>
+          <div class="settings-account-row"><span>Name</span><span id="settingsAccountName">You</span></div>
+          <div class="settings-account-row"><span>Workspace</span><span id="settingsAccountWorkspace">—</span></div>
+          <div class="settings-account-row"><span>Role</span><span id="settingsAccountRole">Member</span></div>
+          <button type="button" class="settings-signout" id="settingsSignOutBtn">Sign out</button>
+        </section>
       </div>
 
       <!-- ============ CALENDAR VIEW ============ -->
@@ -882,7 +979,7 @@
           </div>
           <div class="work-board-task-label">Task</div>
           <div class="work-board-task" id="workBoardTask">…</div>
-          <div class="work-board-task-label" style="margin-top:16px">What it’s doing</div>
+          <div class="work-board-task-label" style="margin-top:16px" id="workBoardStepsLabel">What it’s doing</div>
           <div class="work-board-steps" id="workBoardSteps"></div>
           <div class="work-board-screen-label" id="workBoardScreenLabel" hidden>Computer screen</div>
           <div class="work-board-screen" id="workBoardScreen" hidden></div>
@@ -895,6 +992,37 @@
 </div>
 
 <div class="toast" id="toast" role="status"></div>
+
+<!-- ============ FLOATING ASSISTANT CHAT (company policy) ============ -->
+<div class="subchat" id="subchat" hidden>
+  <div class="subchat-head">
+    <span class="subchat-mark" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l1.9 8.1L22 12l-8.1 1.9L12 22l-1.9-8.1L2 12l8.1-1.9z"/></svg>
+    </span>
+    <div class="subchat-title">
+      <strong>Crew assistant</strong>
+      <span>Grounded in company policy</span>
+    </div>
+    <button type="button" class="subchat-x" id="subchatClose" aria-label="Close chat">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="subchat-body" id="subchatBody">
+    <div class="subchat-msg subchat-bot">Hi! Ask me about company policies, or upload policy documents in the Brain's Company policy folder.</div>
+  </div>
+  <form class="subchat-form" id="subchatForm" autocomplete="off">
+    <input type="text" id="subchatInput" placeholder="Ask about policies, people, projects…" maxlength="8000" />
+    <button type="submit" id="subchatSend" aria-label="Send">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+    </button>
+  </form>
+</div>
+<button type="button" class="subchat-fab" id="subchatFab" aria-label="Open assistant chat" aria-expanded="false">
+  <span class="subchat-fab-hint">Ask Crew</span>
+  <span class="subchat-fab-mark" aria-hidden="true">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l1.9 8.1L22 12l-8.1 1.9L12 22l-1.9-8.1L2 12l8.1-1.9z"/></svg>
+  </span>
+</button>
 
 <div class="create-menu" id="createMenu" role="menu" aria-label="Create" hidden>
   <div class="create-menu-title">Create</div>
@@ -1196,8 +1324,8 @@
   </div>
 </div>
 
-<script src="api.js?v=1797600006"></script>
-<script src="app.js?v=1797600006"></script>
-<script src="live.js?v=1797600006"></script>
+<script src="api.js?v=1797700010"></script>
+<script src="app.js?v=1797700010"></script>
+<script src="live.js?v=1797700010"></script>
 </body>
 </html>

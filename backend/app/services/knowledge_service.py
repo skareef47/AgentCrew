@@ -20,13 +20,14 @@ from app.company_brain.embeddings import (
     get_embedding_client,
     resolve_embedding_config,
 )
-from app.company_brain.extract import SUPPORTED_EXTENSIONS, is_supported
+from app.company_brain.extract import SUPPORTED_EXTENSIONS, is_supported, is_video
 from app.company_brain.graph import graph_counts
 from app.company_brain.storage import build_key, get_storage
 from app.core.config import get_settings
-from app.core.errors import bad_request, forbidden, not_found
+from app.core.errors import AppError, bad_request, forbidden, not_found
 from app.database.base import utcnow
 from app.models.knowledge import (
+    BrainScope,
     Document,
     DocumentChunk,
     DocumentStatus,
@@ -71,6 +72,7 @@ async def upload_document(
     title: str = "",
     folder: str = "",
     tags: list[str] | None = None,
+    scope: BrainScope = BrainScope.GENERAL,
 ) -> Document:
     """Store real bytes, create the document row, queue processing."""
     await require_membership(db, workspace_id, user)
@@ -81,7 +83,11 @@ async def upload_document(
         raise bad_request(
             f"File is larger than the {settings.knowledge_max_upload_bytes // (1024 * 1024)} MB limit"
         )
-    if not is_supported(filename, content_type):
+    if scope == BrainScope.POLICY and is_video(filename, content_type):
+        raise bad_request("Video files are not accepted. Upload documents, images, audio or archives instead.")
+    # The policy store keeps any non-video file; the general Brain only keeps
+    # formats whose text we can really read.
+    if scope != BrainScope.POLICY and not is_supported(filename, content_type):
         raise bad_request(
             f"Unsupported file type. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
         )
@@ -104,6 +110,7 @@ async def upload_document(
         size_bytes=len(data),
         status=DocumentStatus.UPLOADED,
         folder=(folder or "")[:400],
+        scope=scope,
         tags=list(tags or []),
         uploaded_by_id=user.id,
     )
@@ -180,15 +187,20 @@ async def list_documents(
     search: str | None = None,
     status: DocumentStatus | None = None,
     folder: str | None = None,
+    scope: BrainScope = BrainScope.GENERAL,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[Document], int]:
     await require_membership(db, workspace_id, user)
     base = select(Document).where(
-        Document.workspace_id == workspace_id, Document.deleted_at.is_(None)
+        Document.workspace_id == workspace_id,
+        Document.deleted_at.is_(None),
+        Document.scope == scope,
     )
     count_base = select(func.count(Document.id)).where(
-        Document.workspace_id == workspace_id, Document.deleted_at.is_(None)
+        Document.workspace_id == workspace_id,
+        Document.deleted_at.is_(None),
+        Document.scope == scope,
     )
     conditions = []
     if search:
@@ -300,8 +312,9 @@ async def search(
     *,
     mode: str = "auto",
     limit: int = 10,
+    scope: BrainScope = BrainScope.GENERAL,
 ) -> dict:
-    """auto = semantic when embeddings exist for this workspace, else keyword."""
+    """auto = semantic when embeddings exist for this scope, else keyword."""
     await require_membership(db, workspace_id, user)
     query = (query or "").strip()
     if not query:
@@ -311,9 +324,13 @@ async def search(
 
     has_embeddings = (
         await db.execute(
-            select(func.count(DocumentChunk.id)).where(
+            select(func.count(DocumentChunk.id))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
                 DocumentChunk.workspace_id == workspace_id,
                 DocumentChunk.embedding.is_not(None),
+                Document.scope == scope,
+                Document.deleted_at.is_(None),
             )
         )
     ).scalar_one()
@@ -324,11 +341,11 @@ async def search(
         except EmbeddingNotConfigured as exc:
             if mode == "semantic":
                 raise bad_request(str(exc)) from exc
-            return await _keyword_search(db, workspace_id, query, limit, note=str(exc))
+            return await _keyword_search(db, workspace_id, query, limit, note=str(exc), scope=scope)
         except Exception as exc:
             if mode == "semantic":
                 raise bad_request(f"Embedding provider failed: {exc}") from exc
-            return await _keyword_search(db, workspace_id, query, limit, note=f"embedding provider failed: {exc}")
+            return await _keyword_search(db, workspace_id, query, limit, note=f"embedding provider failed: {exc}", scope=scope)
 
         result = await db.execute(
             select(DocumentChunk, Document)
@@ -337,6 +354,7 @@ async def search(
             .where(
                 DocumentChunk.workspace_id == workspace_id,
                 DocumentChunk.embedding.is_not(None),
+                Document.scope == scope,
                 Document.deleted_at.is_(None),
             )
         )
@@ -369,11 +387,16 @@ async def search(
             "No embeddings exist in this workspace. Set EMBEDDING_BASE_URL / EMBEDDING_MODEL "
             "and reprocess documents, or use mode=keyword."
         )
-    return await _keyword_search(db, workspace_id, query, limit, note=note)
+    return await _keyword_search(db, workspace_id, query, limit, note=note, scope=scope)
 
 
 async def _keyword_search(
-    db: AsyncSession, workspace_id: uuid.UUID, query: str, limit: int, note: str | None
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    query: str,
+    limit: int,
+    note: str | None,
+    scope: BrainScope = BrainScope.GENERAL,
 ) -> dict:
     """Phrase/term match over the real chunk text."""
     term = f"%{query.lower()}%"
@@ -386,6 +409,7 @@ async def _keyword_search(
         .join(Document, Document.id == DocumentChunk.document_id)
         .where(
             DocumentChunk.workspace_id == workspace_id,
+            Document.scope == scope,
             Document.deleted_at.is_(None),
             or_(*conditions),
         )
@@ -412,6 +436,110 @@ async def _keyword_search(
     if note:
         payload["note"] = note
     return payload
+
+
+# ---------------- Company-policy assistant chat ----------------
+
+
+async def policy_chat(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    user: User,
+    message: str,
+    *,
+    history: list[dict] | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Answer from the company-policy store only (RAG over POLICY-scoped docs).
+
+    Retrieval always runs and its passages are returned with the answer. If the
+    chat LLM is not configured, the caller is told honestly via
+    LLMNotConfigured instead of an invented answer.
+    """
+    from app.agents.llm import ChatMessage, get_subchat_client
+
+    await require_membership(db, workspace_id, user)
+    message = (message or "").strip()
+    if not message:
+        raise bad_request("Message must not be empty")
+
+    settings = get_settings()
+    hits = min(limit or settings.subchat_max_context_chunks, settings.subchat_max_context_chunks)
+    search_result = await search(
+        db, workspace_id, user, message, mode="auto", limit=hits, scope=BrainScope.POLICY
+    )
+    passages = search_result["results"]
+
+    if not passages:
+        return {
+            "answer": (
+                "I could not find anything about that in the company policy documents. "
+                "Upload the relevant policy file in the Company policy store, then ask again."
+            ),
+            "sources": [],
+            "retrieval": {"mode": search_result["mode"], "matches": 0},
+        }
+
+    context = "\n\n".join(
+        f"[{i + 1}] {p['document_title']} (chunk {p['chunk_index']}"
+        + (f", page {p['page_number']}" if p.get("page_number") else "")
+        + f"):\n{p['text']}"
+        for i, p in enumerate(passages)
+    )
+    messages = [
+        ChatMessage(
+            role="system",
+            content=(
+                "You are the company policy assistant. Answer ONLY from the policy "
+                "passages below. Cite the document titles you used in square brackets. "
+                "If the passages do not contain the answer, say so plainly instead of "
+                "guessing.\n\nPOLICY PASSAGES:\n" + context
+            ),
+        ),
+    ]
+    for turn in (history or [])[-6:]:
+        # Turns arrive as PolicyChatTurn models from the API (dicts from tests).
+        role = turn["role"] if isinstance(turn, dict) else turn.role
+        content = str(turn["content"] if isinstance(turn, dict) else turn.content or "").strip()
+        if role in ("user", "assistant") and content:
+            messages.append(ChatMessage(role=role, content=content[:8000]))
+    messages.append(ChatMessage(role="user", content=message))
+
+    from app.agents.llm import LLMNotConfigured
+
+    client = get_subchat_client()
+    try:
+        result = await client.chat(messages, temperature=0.2, max_tokens=2000)
+    except LLMNotConfigured as exc:
+        # Never invent an answer: a clear service-unavailable error, and the
+        # retrieved passages stay reachable through the policy search endpoint.
+        raise AppError(
+            503,
+            "assistant_unavailable",
+            "The assistant chat model is not configured. Set SUBCHAT_LLM_API_KEY "
+            "(xAI Grok) on the server. The policy passages were still retrieved and "
+            "can be searched directly.",
+        ) from exc
+    sources: list[dict] = []
+    seen: set[str] = set()
+    for p in passages:
+        if p["document_id"] in seen:
+            continue
+        seen.add(p["document_id"])
+        sources.append(
+            {
+                "document_id": p["document_id"],
+                "document_title": p["document_title"],
+                "chunk_index": p["chunk_index"],
+                "page_number": p.get("page_number"),
+            }
+        )
+    return {
+        "answer": (result.message.content or "").strip(),
+        "sources": sources,
+        "retrieval": {"mode": search_result["mode"], "matches": len(passages)},
+        "model": result.model,
+    }
 
 
 # ---------------- Knowledge graph ----------------

@@ -123,7 +123,9 @@ def _clip(value, limit: int) -> str:
 
 def _norm_points(raw) -> list[dict]:
     out = []
-    for item in (raw or [])[:6]:
+    # 8 fits on a slide as two compact columns; the builder lays out 5+ that
+    # way, and a content slide should be able to carry a full argument.
+    for item in (raw or [])[:8]:
         if isinstance(item, str):
             out.append({"headline": _clip(item, 120), "detail": "", "metric": ""})
         elif isinstance(item, dict):
@@ -598,11 +600,17 @@ def build_pptx(deck: dict) -> bytes:
                         text(slide, x + 0.38, hy + 1.02, cw - 0.72, ch - (hy - y) - 1.15,
                              p0["detail"], name=f"point{i}_detail", size=13.5,
                              color=theme["muted"], spacing=1.15)
-            else:  # 5-6 points: clean numbered rows
+            else:  # 5-8 points: clean numbered rows
+                n_pts = len(pts)
+                # Fit inside the content area (1.92in -> 7.0in) whatever the
+                # count is: 6 points keep the roomy 0.72in row, 8 shrink a
+                # little rather than run off the slide.
+                row_h = min(0.72, 5.02 / n_pts)
+                circ_d = min(0.52, row_h - 0.06)
                 for i, p0 in enumerate(pts):
-                    y = 1.92 + i * 0.72
-                    circ = rect(slide, 0.62, y + 0.04, 0.52, 0.52, theme["accent"],
-                                name=f"point{i}_circle", shape=MSO_SHAPE.OVAL)
+                    y = 1.92 + i * row_h
+                    circ = rect(slide, 0.62, y + (row_h - circ_d) / 2 - 0.02, circ_d, circ_d,
+                                theme["accent"], name=f"point{i}_circle", shape=MSO_SHAPE.OVAL)
                     ctf = circ.text_frame
                     ctf.margin_left = ctf.margin_right = ctf.margin_top = ctf.margin_bottom = 0
                     cp = ctf.paragraphs[0]
@@ -610,18 +618,18 @@ def build_pptx(deck: dict) -> bytes:
                     cr = cp.add_run()
                     cr.text = str(i + 1)
                     cr.font.name = _font
-                    cr.font.size = Pt(16)
+                    cr.font.size = Pt(16 if n_pts <= 6 else 13.5)
                     cr.font.bold = True
                     cr.font.color.rgb = _rgb("FFFFFF")
                     runs = [[(p0["headline"], {"bold": True})]]
                     if p0["detail"]:
-                        runs.append([(p0["detail"], {"color": theme["muted"], "size": 12.5})])
-                    text(slide, 1.4, y, 9.6, 0.68, runs, name=f"point{i}_headline",
-                         size=16.5, color=theme["ink"], spacing=1.05)
+                        runs.append([(p0["detail"], {"color": theme["muted"], "size": 12.5 if n_pts <= 6 else 11})])
+                    text(slide, 1.4, y, 9.6, row_h - 0.04, runs, name=f"point{i}_headline",
+                         size=16.5 if n_pts <= 6 else 15, color=theme["ink"], spacing=1.05)
                     if p0["metric"]:
-                        text(slide, 11.15, y + 0.02, 1.6, 0.6, p0["metric"],
-                             name=f"point{i}_metric", size=21, color=theme["accent"], bold=True,
-                             align=PP_ALIGN.RIGHT)
+                        text(slide, 11.15, y + 0.02, 1.6, row_h - 0.1, p0["metric"],
+                             name=f"point{i}_metric", size=21 if n_pts <= 6 else 17,
+                             color=theme["accent"], bold=True, align=PP_ALIGN.RIGHT)
             footer(slide, idx, total)
 
         notes(slide, sd.get("takeaway", ""))
