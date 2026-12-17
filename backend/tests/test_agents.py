@@ -228,6 +228,43 @@ async def test_direct_invoke_succeeds_and_posts_reply(client):
     assert agent_msg["author_id"] == agent["system_user_id"]
 
 
+async def test_run_streams_answer_text_to_the_conversation(client, monkeypatch):
+    """The engine streams the reply text as agent_delta events while running."""
+    ws = await make_workspace(client)
+    agent = await make_agent(client, ws["id"], name="Researcher")
+    channel = await make_channel(client, ws["id"])
+    set_fake_llm_client(FakeLLMClient([result("The answer arrives in pieces.")]))
+
+    events = []
+
+    async def capture(workspace_id, conversation_id, event):
+        events.append(event)
+
+    from app.websockets.manager import manager as ws_manager
+
+    monkeypatch.setattr(ws_manager, "broadcast_conversation", capture)
+    from app.websockets import presence
+
+    async def no_presence(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(presence, "publish_event", no_presence)
+
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/agents/{agent['id']}/invoke",
+        json={"prompt": "Explain it.", "conversation_id": channel["id"]},
+    )
+    assert r.status_code == 202, r.text
+    run = r.json()
+    await wait_for(
+        client, f"/api/v1/workspaces/{ws['id']}/agent-runs/{run['id']}", lambda b: b["status"] == "succeeded"
+    )
+    deltas = [e for e in events if e.get("type") == "agent_delta"]
+    assert deltas, "no agent_delta events were broadcast"
+    assert all(e["run_id"] == run["id"] for e in deltas)
+    assert "".join(e["text"] for e in deltas).strip() == "The answer arrives in pieces."
+
+
 async def test_invoke_unconfigured_fails_honestly(client):
     ws = await make_workspace(client)
     agent = await make_agent(client, ws["id"], name="Researcher")

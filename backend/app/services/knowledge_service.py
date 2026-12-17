@@ -8,8 +8,9 @@ otherwise it reports why, and keyword search over real chunk text is used.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -27,6 +28,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError, bad_request, forbidden, not_found
 from app.database.base import utcnow
 from app.models.knowledge import (
+    AssistantChatMessage,
     BrainScope,
     Document,
     DocumentChunk,
@@ -441,6 +443,83 @@ async def _keyword_search(
 # ---------------- Company-policy assistant chat ----------------
 
 
+async def _record_assistant_turn(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    user: User,
+    message: str,
+    answer: str,
+    sources: list[dict],
+) -> None:
+    """Save the user turn and the answer. Best effort: a failed save must not
+    lose the answer the user already received."""
+    try:
+        db.add(
+            AssistantChatMessage(
+                workspace_id=workspace_id, user_id=user.id, role="user", content=message
+            )
+        )
+        if answer:
+            db.add(
+                AssistantChatMessage(
+                    workspace_id=workspace_id,
+                    user_id=user.id,
+                    role="assistant",
+                    content=answer,
+                    sources=[
+                        {
+                            "document_id": s.get("document_id"),
+                            "document_title": s.get("document_title"),
+                        }
+                        for s in sources
+                    ],
+                )
+            )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+
+
+async def assistant_chat_history(
+    db: AsyncSession, workspace_id: uuid.UUID, user: User, *, limit: int = 100
+) -> list[dict]:
+    """The caller's own saved conversation, oldest first."""
+    await require_membership(db, workspace_id, user)
+    result = await db.execute(
+        select(AssistantChatMessage)
+        .where(
+            AssistantChatMessage.workspace_id == workspace_id,
+            AssistantChatMessage.user_id == user.id,
+        )
+        .order_by(AssistantChatMessage.created_at.asc())
+        .limit(limit)
+    )
+    return [
+        {
+            "id": str(row.id),
+            "role": row.role,
+            "content": row.content,
+            "sources": row.sources or [],
+            "created_at": row.created_at.isoformat(),
+        }
+        for row in result.scalars().all()
+    ]
+
+
+async def clear_assistant_chat(
+    db: AsyncSession, workspace_id: uuid.UUID, user: User
+) -> None:
+    """Delete only the caller's own conversation."""
+    await require_membership(db, workspace_id, user)
+    await db.execute(
+        delete(AssistantChatMessage).where(
+            AssistantChatMessage.workspace_id == workspace_id,
+            AssistantChatMessage.user_id == user.id,
+        )
+    )
+    await db.commit()
+
+
 async def policy_chat(
     db: AsyncSession,
     workspace_id: uuid.UUID,
@@ -456,7 +535,59 @@ async def policy_chat(
     chat LLM is not configured, the caller is told honestly via
     LLMNotConfigured instead of an invented answer.
     """
-    from app.agents.llm import ChatMessage, get_subchat_client
+    from app.agents.llm import ChatMessage, LLMNotConfigured, get_subchat_client
+
+    prepared = await _prepare_policy_chat(db, workspace_id, user, message, history=history, limit=limit)
+    if "answer" in prepared:
+        await _record_assistant_turn(db, workspace_id, user, message, prepared["answer"], [])
+        return {
+            "answer": prepared["answer"],
+            "sources": [],
+            "retrieval": {"mode": prepared["mode"], "matches": 0},
+        }
+    messages: list[ChatMessage] = prepared["messages"]
+    sources = prepared["sources"]
+    mode = prepared["mode"]
+    matches = prepared["matches"]
+
+    client = get_subchat_client()
+    try:
+        result = await client.chat(messages, temperature=0.2, max_tokens=2000)
+    except LLMNotConfigured as exc:
+        # Never invent an answer: a clear service-unavailable error, and the
+        # retrieved passages stay reachable through the policy search endpoint.
+        raise AppError(
+            503,
+            "assistant_unavailable",
+            "The assistant chat model is not configured. Set SUBCHAT_LLM_API_KEY "
+            "(xAI Grok) on the server. The policy passages were still retrieved and "
+            "can be searched directly.",
+        ) from exc
+    answer = (result.message.content or "").strip()
+    await _record_assistant_turn(db, workspace_id, user, message, answer, sources)
+    return {
+        "answer": answer,
+        "sources": sources,
+        "retrieval": {"mode": mode, "matches": matches},
+        "model": result.model,
+    }
+
+
+async def _prepare_policy_chat(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    user: User,
+    message: str,
+    *,
+    history: list[dict] | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Retrieve policy passages and build the chat messages.
+
+    Returns {"answer": ...} when nothing matched (no LLM call needed), else
+    {"messages", "sources", "mode", "matches"}.
+    """
+    from app.agents.llm import ChatMessage
 
     await require_membership(db, workspace_id, user)
     message = (message or "").strip()
@@ -476,8 +607,7 @@ async def policy_chat(
                 "I could not find anything about that in the company policy documents. "
                 "Upload the relevant policy file in the Company policy store, then ask again."
             ),
-            "sources": [],
-            "retrieval": {"mode": search_result["mode"], "matches": 0},
+            "mode": search_result["mode"],
         }
 
     context = "\n\n".join(
@@ -505,21 +635,6 @@ async def policy_chat(
             messages.append(ChatMessage(role=role, content=content[:8000]))
     messages.append(ChatMessage(role="user", content=message))
 
-    from app.agents.llm import LLMNotConfigured
-
-    client = get_subchat_client()
-    try:
-        result = await client.chat(messages, temperature=0.2, max_tokens=2000)
-    except LLMNotConfigured as exc:
-        # Never invent an answer: a clear service-unavailable error, and the
-        # retrieved passages stay reachable through the policy search endpoint.
-        raise AppError(
-            503,
-            "assistant_unavailable",
-            "The assistant chat model is not configured. Set SUBCHAT_LLM_API_KEY "
-            "(xAI Grok) on the server. The policy passages were still retrieved and "
-            "can be searched directly.",
-        ) from exc
     sources: list[dict] = []
     seen: set[str] = set()
     for p in passages:
@@ -535,11 +650,78 @@ async def policy_chat(
             }
         )
     return {
-        "answer": (result.message.content or "").strip(),
+        "messages": messages,
         "sources": sources,
-        "retrieval": {"mode": search_result["mode"], "matches": len(passages)},
-        "model": result.model,
+        "mode": search_result["mode"],
+        "matches": len(passages),
     }
+
+
+async def policy_chat_stream(
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    user: User,
+    message: str,
+    *,
+    history: list[dict] | None = None,
+    limit: int | None = None,
+) -> AsyncIterator[dict]:
+    """Same as policy_chat, but yields event dicts as the answer streams.
+
+    Events: {"type": "sources", ...} first, then {"type": "delta", "text"},
+    ending with {"type": "done", "answer", "model"} or {"type": "error",
+    "status", "message"}.
+    """
+    from app.agents.llm import LLMError, LLMNotConfigured, get_subchat_client
+
+    try:
+        prepared = await _prepare_policy_chat(
+            db, workspace_id, user, message, history=history, limit=limit
+        )
+    except AppError as exc:
+        yield {"type": "error", "status": exc.status_code, "message": exc.message}
+        return
+    if "answer" in prepared:
+        yield {"type": "sources", "sources": [], "retrieval": {"mode": prepared["mode"], "matches": 0}}
+        yield {"type": "delta", "text": prepared["answer"]}
+        await _record_assistant_turn(db, workspace_id, user, message, prepared["answer"], [])
+        yield {"type": "done", "answer": prepared["answer"], "model": None}
+        return
+
+    yield {
+        "type": "sources",
+        "sources": prepared["sources"],
+        "retrieval": {"mode": prepared["mode"], "matches": prepared["matches"]},
+    }
+    client = get_subchat_client()
+    parts: list[str] = []
+    try:
+        async for piece in client.stream(prepared["messages"], temperature=0.2, max_tokens=2000):
+            parts.append(piece)
+            yield {"type": "delta", "text": piece}
+    except LLMNotConfigured:
+        yield {
+            "type": "error",
+            "status": 503,
+            "message": (
+                "The assistant chat model is not configured. Set SUBCHAT_LLM_API_KEY "
+                "on the server."
+            ),
+        }
+        return
+    except LLMError as exc:
+        yield {"type": "error", "status": 502, "message": f"The assistant model failed: {exc}"}
+        return
+    answer = "".join(parts).strip()
+    if not answer:
+        yield {"type": "error", "status": 502, "message": "The assistant returned an empty answer."}
+        return
+    model = None
+    config = getattr(client, "config", None)
+    if config is not None:
+        model = config.model
+    await _record_assistant_turn(db, workspace_id, user, message, answer, prepared["sources"])
+    yield {"type": "done", "answer": answer, "model": model}
 
 
 # ---------------- Knowledge graph ----------------

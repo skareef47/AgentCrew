@@ -1989,6 +1989,60 @@
     }
   }
 
+  // Live answer text streamed by the engine (agent_delta): shown under the
+  // run's own task line in its thinking row, and as a live reply row on the
+  // work board. Each round's text replaces the previous round's.
+  function recordAgentDelta(runId, text) {
+    if (!runId) return;
+    var info = state.agentRuns[runId];
+    if (info) {
+      info.reply = String(info.reply || '') + String(text || '');
+      var row = document.querySelector('.agent-thinking[data-run-id="' + runId + '"]');
+      var replyEl = row ? row.querySelector('.working-reply-text') : null;
+      if (!replyEl && row) {
+        var task = row.querySelector('.agent-working-task');
+        if (task) {
+          replyEl = document.createElement('div');
+          replyEl.className = 'working-reply-text';
+          task.parentNode.insertBefore(replyEl, task.nextSibling);
+        }
+      }
+      if (replyEl) replyEl.textContent = info.reply;
+      var scroller = $('panelScroll');
+      if (scroller && row) scroller.scrollTop = scroller.scrollHeight;
+    }
+    if (workBoard.runId && String(workBoard.runId) === String(runId)) {
+      workBoard.reply = String(workBoard.reply || '') + String(text || '');
+      renderWorkBoardReply();
+    }
+  }
+
+  function renderWorkBoardReply() {
+    var stepsEl = $('workBoardSteps');
+    if (!stepsEl || workBoard.doc) return;
+    var replyEl = stepsEl.querySelector('.work-step-reply');
+    if (!workBoard.reply) {
+      if (replyEl) replyEl.remove();
+      return;
+    }
+    if (!replyEl) {
+      replyEl = document.createElement('div');
+      replyEl.className = 'work-step work-step-reply current';
+      var icon = document.createElement('span');
+      icon.className = 'work-step-icon';
+      icon.textContent = '✎';
+      replyEl.appendChild(icon);
+      var body = document.createElement('span');
+      body.className = 'work-step-text work-step-reply-text';
+      replyEl.appendChild(body);
+      stepsEl.appendChild(replyEl);
+    }
+    replyEl.querySelector('.work-step-reply-text').textContent = workBoard.reply;
+    var empty = $('workBoardEmpty');
+    if (empty) empty.hidden = true;
+    stepsEl.scrollTop = stepsEl.scrollHeight;
+  }
+
   function openWorkBoard(runId, info) {
     info = info || state.agentRuns[runId] || {};
     var agent = agentById(info.agent_id);
@@ -1998,6 +2052,7 @@
     workBoard.started_at = info.started_at || Date.now();
     workBoard.finished = null;
     workBoard.steps = (info.steps || []).slice();
+    workBoard.reply = info.reply || '';
     workBoard.computerUrl = null;
     workBoard.computerAgentId = null;
     workBoard.swarmId = info.swarm_run_id || null;
@@ -2132,6 +2187,7 @@
     if (emptyEl) emptyEl.hidden = workBoard.steps.length > 0;
     var stopBtn = $('workBoardStop');
     if (stopBtn) stopBtn.disabled = !!workBoard.finished || !!workBoard.team;
+    renderWorkBoardReply();
   }
 
   // The work board's screen surface: the real file the agent made, drawn cell
@@ -2924,6 +2980,12 @@
             workBoard.prompt = data.prompt || workBoard.prompt || '';
             renderWorkBoard(false);
           }
+        }
+        return;
+      }
+      if (data.type === 'agent_delta') {
+        if (!data.conversation_id || !state.activeChannelId || String(data.conversation_id) === String(state.activeChannelId)) {
+          recordAgentDelta(data.run_id, data.text);
         }
         return;
       }
@@ -5077,13 +5139,56 @@
 
   var subchatHistory = [];
   var subchatBusy = false;
+  var subchatLoadedFor = null;
+
+  function subchatResetBody() {
+    var body = $('subchatBody');
+    if (!body) return;
+    body.innerHTML = '';
+    var intro = document.createElement('div');
+    intro.className = 'subchat-msg subchat-bot';
+    intro.textContent = "Hi! Ask me about company policies, or upload policy documents in the Brain's Company policy folder.";
+    body.appendChild(intro);
+  }
+
+  function subchatLoadSaved(wsId) {
+    // The conversation is saved on the server per user; restore it on open.
+    if (!wsId || subchatLoadedFor === wsId) return Promise.resolve();
+    subchatLoadedFor = wsId;
+    return API.assistantChatHistory(wsId).then(function (saved) {
+      if (subchatLoadedFor !== wsId) return;
+      subchatHistory = [];
+      subchatResetBody();
+      (saved || []).forEach(function (entry) {
+        subchatAppend(entry.role, entry.content, entry.sources);
+        subchatHistory.push({ role: entry.role, content: entry.content });
+      });
+      if (subchatHistory.length > 20) subchatHistory = subchatHistory.slice(-20);
+    }).catch(function () { /* history is a convenience; chat still works */ });
+  }
+
+  function subchatClear() {
+    if (subchatBusy) return;
+    var wsId = state.workspace && state.workspace.id;
+    subchatResetBody();
+    subchatHistory = [];
+    if (!wsId) return;
+    API.clearAssistantChat(wsId).catch(function (err) {
+      subchatAppend('error', err && err.message ? err.message : 'Could not clear the saved chat.');
+    });
+  }
 
   function subchatAppend(role, text, sources) {
     var body = $('subchatBody');
     if (!body) return null;
     var msg = document.createElement('div');
     msg.className = 'subchat-msg ' + (role === 'user' ? 'subchat-user' : role === 'error' ? 'subchat-err' : 'subchat-bot');
-    msg.textContent = text;
+    if (text) {
+      var textEl = document.createElement('span');
+      textEl.className = 'subchat-text';
+      textEl.textContent = text;
+      msg.appendChild(textEl);
+    }
     if (sources && sources.length) {
       var row = document.createElement('div');
       row.className = 'subchat-sources';
@@ -5099,6 +5204,19 @@
     body.appendChild(msg);
     body.scrollTop = body.scrollHeight;
     return msg;
+  }
+
+  function subchatAppendText(msg, text) {
+    if (!msg || !text) return;
+    var textEl = msg.querySelector('.subchat-text');
+    if (!textEl) {
+      textEl = document.createElement('span');
+      textEl.className = 'subchat-text';
+      msg.insertBefore(textEl, msg.firstChild);
+    }
+    textEl.textContent += text;
+    var body = $('subchatBody');
+    if (body) body.scrollTop = body.scrollHeight;
   }
 
   function subchatSetOpen(open) {
@@ -5120,8 +5238,12 @@
     var send = $('subchatSend');
     if (fab) fab.addEventListener('click', function () {
       var panel = $('subchat');
-      subchatSetOpen(!panel || panel.hidden);
+      var open = !panel || panel.hidden;
+      subchatSetOpen(open);
+      if (open && state.workspace) subchatLoadSaved(state.workspace.id);
     });
+    var clear = $('subchatClear');
+    if (clear) clear.addEventListener('click', subchatClear);
     if (close) close.addEventListener('click', function () { subchatSetOpen(false); });
     if (!form || !input) return;
     form.addEventListener('submit', function (ev) {
@@ -5136,16 +5258,48 @@
       subchatBusy = true;
       if (send) send.disabled = true;
       subchatAppend('user', text);
-      var thinking = subchatAppend('bot', 'Checking the company policy…');
-      if (thinking) thinking.classList.add('subchat-thinking');
-      API.policyChat(state.workspace.id, text, subchatHistory).then(function (reply) {
-        if (thinking) thinking.remove();
-        subchatAppend('bot', (reply && reply.answer) || 'No answer returned.', (reply && reply.sources) || []);
-        subchatHistory.push({ role: 'user', content: text });
-        if (reply && reply.answer) subchatHistory.push({ role: 'assistant', content: reply.answer });
+      // The backend saves both turns; keep the local context in step.
+      subchatHistory.push({ role: 'user', content: text });
+      if (subchatHistory.length > 20) subchatHistory = subchatHistory.slice(-20);
+      var bubble = subchatAppend('bot', '');
+      if (bubble) bubble.classList.add('subchat-thinking');
+      var sources = [];
+      var answer = '';
+      var failed = false;
+      API.policyChatStream(state.workspace.id, text, subchatHistory, function (event) {
+        if (!event) return;
+        if (event.type === 'sources') {
+          sources = event.sources || [];
+        } else if (event.type === 'delta') {
+          if (bubble) bubble.classList.remove('subchat-thinking');
+          answer += event.text || '';
+          subchatAppendText(bubble, event.text || '');
+        } else if (event.type === 'done') {
+          answer = event.answer || answer;
+        } else if (event.type === 'error') {
+          failed = true;
+          if (bubble) { bubble.classList.remove('subchat-thinking'); bubble.remove(); bubble = null; }
+          subchatAppend('error', event.message || 'The assistant could not answer.');
+        }
+      }).then(function () {
+        if (failed || !bubble) return;
+        bubble.classList.remove('subchat-thinking');
+        if (sources.length) {
+          var row = document.createElement('div');
+          row.className = 'subchat-sources';
+          sources.forEach(function (source) {
+            var chip = document.createElement('span');
+            chip.className = 'subchat-source';
+            chip.title = source.document_title || '';
+            chip.textContent = source.document_title || 'Document';
+            row.appendChild(chip);
+          });
+          bubble.appendChild(row);
+        }
+        subchatHistory.push({ role: 'assistant', content: answer });
         if (subchatHistory.length > 20) subchatHistory = subchatHistory.slice(-20);
       }).catch(function (err) {
-        if (thinking) thinking.remove();
+        if (bubble) { bubble.remove(); bubble = null; }
         subchatAppend('error', err && err.message ? err.message : 'The assistant could not answer.');
       }).then(function () {
         subchatBusy = false;

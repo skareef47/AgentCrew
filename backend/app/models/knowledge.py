@@ -121,6 +121,28 @@ class DocumentChunk(Base, TimestampMixin):
     document: Mapped[Document] = relationship(back_populates="chunks")
 
 
+class AssistantChatMessage(Base, TimestampMixin):
+    """One turn of a user's conversation with the policy assistant.
+
+    Kept per workspace and per user so a conversation survives a reload;
+    the user can clear it at any time.
+    """
+
+    __tablename__ = "assistant_chat_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_uuid)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # Source chips shown with an assistant answer (document titles etc.).
+    sources: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+
+
 class KnowledgeEntity(Base, TimestampMixin):
     """A real named entity extracted from ingested text."""
 

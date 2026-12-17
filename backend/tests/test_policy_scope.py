@@ -203,3 +203,177 @@ async def test_assistant_chat_with_no_matching_policy_says_so(client):
     assert r.status_code == 200, r.text
     assert r.json()["sources"] == []
     assert "could not find" in r.json()["answer"].lower()
+
+
+def sse_events(text):
+    events = []
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            events.append(json.loads(line[5:].strip()))
+    return events
+
+
+async def test_assistant_chat_stream_delivers_answer_incrementally(client):
+    ws = await make_workspace(client)
+    doc = await upload_policy(
+        client, ws["id"], "it.txt", "IT policy: laptops are encrypted and backups run nightly."
+    )
+    await wait_for_document(client, ws["id"], doc.json()["id"])
+
+    set_fake_llm_client(
+        FakeLLMClient([llm_result("Laptops are encrypted and backups run nightly [it.txt].")])
+    )
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/stream",
+        json={"message": "Are our laptops encrypted?"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("text/event-stream")
+    events = sse_events(r.text)
+    assert events[0]["type"] == "sources"
+    assert [s["document_title"] for s in events[0]["sources"]] == ["it.txt"]
+    deltas = [e["text"] for e in events if e["type"] == "delta"]
+    assert len(deltas) > 1  # streamed in pieces, not one blob
+    final = events[-1]
+    assert final["type"] == "done"
+    assert final["answer"] == "".join(deltas).strip()
+    assert "encrypted" in final["answer"]
+
+
+async def test_assistant_chat_stream_without_llm_reports_error_event(client):
+    ws = await make_workspace(client)
+    doc = await upload_policy(client, ws["id"], "hr.txt", "HR policy: probation is 90 days.")
+    await wait_for_document(client, ws["id"], doc.json()["id"])
+
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/stream",
+        json={"message": "probation"},
+    )
+    assert r.status_code == 200, r.text
+    events = sse_events(r.text)
+    assert events[0]["type"] == "sources"
+    assert events[-1]["type"] == "error"
+    assert events[-1]["status"] == 503
+
+
+async def test_assistant_chat_is_saved_per_user_and_can_be_cleared(client):
+    ws = await make_workspace(client)
+    doc = await upload_policy(
+        client, ws["id"], "it.txt", "IT policy: laptops are encrypted and backups run nightly."
+    )
+    await wait_for_document(client, ws["id"], doc.json()["id"])
+
+    empty = await client.get(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")
+    assert empty.status_code == 200
+    assert empty.json() == []
+
+    set_fake_llm_client(
+        FakeLLMClient([llm_result("Laptops are encrypted and backups run nightly [it.txt].")])
+    )
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/brain/policy/chat",
+        json={"message": "Are our laptops encrypted?"},
+    )
+    assert r.status_code == 200, r.text
+
+    saved = (await client.get(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")).json()
+    assert [m["role"] for m in saved] == ["user", "assistant"]
+    assert saved[0]["content"] == "Are our laptops encrypted?"
+    assert "encrypted" in saved[1]["content"]
+    assert [s["document_title"] for s in saved[1]["sources"]] == ["it.txt"]
+
+    # A streamed answer is saved too, as one assistant turn.
+    set_fake_llm_client(FakeLLMClient([llm_result("Backups run nightly [it.txt].")]))
+    stream = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/stream",
+        json={"message": "When do backups run?"},
+    )
+    assert stream.status_code == 200, stream.text
+    saved = (await client.get(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")).json()
+    assert len(saved) == 4
+    assert saved[-1]["role"] == "assistant"
+    assert saved[-1]["content"] == "Backups run nightly [it.txt]."
+
+    cleared = await client.delete(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")
+    assert cleared.status_code == 204
+    assert (await client.get(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")).json() == []
+
+
+async def test_assistant_chat_history_is_not_shared_between_users(db_engine, monkeypatch):
+    """Each user sees and clears only their own conversation."""
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.core.config import get_settings
+    from app.database.session import get_db
+    from app.main import app
+    from app.security.identity import get_or_create_internal_user
+    from app.services.auth_service import issue_access_token
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "auth_mode", "jwt")
+    monkeypatch.setattr(settings, "auth_secret", "test-secret-assistant-chat")
+
+    session_factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    import app.database.session as session_module
+
+    monkeypatch.setattr(session_module, "async_session_factory", session_factory)
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        async with session_factory() as db:
+            owner = await get_or_create_internal_user(db, "email:owner@example.com", "owner@example.com", "Owner")
+            await db.commit()
+            member = await get_or_create_internal_user(db, "email:member@example.com", "member@example.com", "Member")
+            await db.commit()
+            owner_token, _ = issue_access_token(owner)
+            member_token, _ = issue_access_token(member)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ) as owner_client, AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {member_token}"},
+        ) as member_client:
+            ws = (await owner_client.post("/api/v1/workspaces", json={"name": "Shared"})).json()
+            invitation = await owner_client.post(
+                f"/api/v1/workspaces/{ws['id']}/invitations",
+                json={"email": "member@example.com", "role": "member"},
+            )
+            assert invitation.status_code == 201, invitation.text
+            joined = await member_client.post(
+                "/api/v1/workspaces/accept-invitation",
+                json={"token": invitation.json()["token"]},
+            )
+            assert joined.status_code == 200, joined.text
+            doc = await upload_policy(
+                owner_client, ws["id"], "it.txt", "IT policy: laptops are encrypted."
+            )
+            await wait_for_document(owner_client, ws["id"], doc.json()["id"])
+
+            set_fake_llm_client(FakeLLMClient([llm_result("Yes, encrypted [it.txt].")]))
+            r = await owner_client.post(
+                f"/api/v1/workspaces/{ws['id']}/brain/policy/chat",
+                json={"message": "Are laptops encrypted?"},
+            )
+            assert r.status_code == 200, r.text
+
+            owner_history = (await owner_client.get(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")).json()
+            assert len(owner_history) == 2
+            member_history = (await member_client.get(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")).json()
+            assert member_history == []
+
+            cleared = await member_client.delete(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")
+            assert cleared.status_code == 204
+            owner_history = (await owner_client.get(f"/api/v1/workspaces/{ws['id']}/brain/policy/chat/history")).json()
+            assert len(owner_history) == 2
+    finally:
+        app.dependency_overrides.clear()

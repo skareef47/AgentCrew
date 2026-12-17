@@ -72,6 +72,18 @@
     });
   }
 
+  function emitSse(text, onEvent) {
+    // Parse one SSE block (or a whole body) and forward each data event.
+    String(text || '').split(/\r?\n/).forEach(function (line) {
+      if (line.indexOf('data:') !== 0) return;
+      var payload = line.slice(5).trim();
+      if (!payload) return;
+      var event = null;
+      try { event = JSON.parse(payload); } catch (e) { return; }
+      if (event && typeof onEvent === 'function') onEvent(event);
+    });
+  }
+
   function qs(params) {
     if (!params) return '';
     var parts = [];
@@ -191,6 +203,51 @@
     listPolicyDocuments: function (ws) { return request('GET', '/workspaces/' + ws + '/brain/policy/documents'); },
     policyChat: function (ws, message, history) {
       return request('POST', '/workspaces/' + ws + '/brain/policy/chat', { body: { message: message, history: history || [] } });
+    },
+    assistantChatHistory: function (ws) { return request('GET', '/workspaces/' + ws + '/brain/policy/chat/history'); },
+    clearAssistantChat: function (ws) { return request('DELETE', '/workspaces/' + ws + '/brain/policy/chat/history'); },
+    // Streams the answer as SSE events (sources / delta / done / error).
+    // onEvent gets each parsed event; returns a promise resolved at the end.
+    policyChatStream: function (ws, message, history, onEvent) {
+      var url = base + '/workspaces/' + ws + '/brain/policy/chat/stream';
+      var headers = { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' };
+      if (authToken) headers['Authorization'] = 'Bearer ' + authToken;
+      return fetch(url, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({ message: message, history: history || [] }),
+      }).then(function (resp) {
+        if (!resp.ok) {
+          return resp.text().then(function (text) {
+            var data = null;
+            try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+            throw apiError(resp.status, data);
+          });
+        }
+        if (!resp.body || !resp.body.getReader) {
+          // No stream support: fall back to reading the whole body at once.
+          return resp.text().then(function (text) { emitSse(text, onEvent); });
+        }
+        var reader = resp.body.getReader();
+        var decoder = new TextDecoder();
+        var buffer = '';
+        function pump() {
+          return reader.read().then(function (step) {
+            if (step.done) {
+              if (buffer.trim()) emitSse(buffer, onEvent);
+              return;
+            }
+            buffer += decoder.decode(step.value, { stream: true });
+            var idx;
+            while ((idx = buffer.indexOf('\n\n')) !== -1) {
+              emitSse(buffer.slice(0, idx), onEvent);
+              buffer = buffer.slice(idx + 2);
+            }
+            return pump();
+          });
+        }
+        return pump();
+      });
     },
 
     // Analytics + automations + integrations (status reads)

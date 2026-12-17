@@ -9,7 +9,9 @@ at this boundary so the real orchestration pipeline runs end-to-end.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 import httpx
@@ -149,6 +151,151 @@ class OpenAICompatibleClient:
             latency_ms=latency_ms,
         )
 
+    async def stream(
+        self,
+        messages: list[ChatMessage],
+        temperature: float = 0.7,
+        max_tokens: int = 1024,
+    ) -> AsyncIterator[str]:
+        """Yield answer text as the provider produces it (SSE deltas).
+
+        Raises LLMNotConfigured / LLMError the same way chat() does, before any
+        text is yielded when the request itself fails.
+        """
+        cfg = self.config
+        if not cfg.configured:
+            raise LLMNotConfigured(
+                "The assistant chat model is not configured. Set SUBCHAT_LLM_API_KEY "
+                "and SUBCHAT_LLM_MODEL in .env."
+            )
+        payload = {
+            "model": cfg.model,
+            "messages": [self._wire(m) for m in messages],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        headers = {"Content-Type": "application/json"}
+        if cfg.api_key:
+            headers["Authorization"] = f"Bearer {cfg.api_key}"
+        url = f"{cfg.base_url}/chat/completions"
+        try:
+            async with httpx.AsyncClient(timeout=cfg.timeout) as client:
+                async with client.stream("POST", url, json=payload, headers=headers) as response:
+                    if response.status_code >= 400:
+                        body = (await response.aread()).decode("utf-8", "replace")
+                        raise LLMError(f"LLM provider HTTP {response.status_code}: {body[:500]}")
+                    async for line in response.aiter_lines():
+                        line = line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if not data or data == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(data)
+                        except ValueError:
+                            continue
+                        for choice in chunk.get("choices") or []:
+                            piece = (choice.get("delta") or {}).get("content")
+                            if piece:
+                                yield piece
+        except httpx.HTTPError as exc:
+            raise LLMError(f"LLM provider unreachable at {url}: {exc}") from exc
+
+    async def stream_round(
+        self,
+        messages: list[ChatMessage],
+        tools: list[dict] | None = None,
+        temperature: float = 0.7,
+        max_tokens: int = 1024,
+    ) -> AsyncIterator[dict]:
+        """Stream one agent round, tool calls included.
+
+        Yields {"type": "text", "text": piece} as the provider produces answer
+        text, then exactly one {"type": "final", "result": ChatResult} with the
+        fully assembled message (content + tool calls), so the engine's tool
+        loop behaves exactly as it does with chat().
+        """
+        cfg = self.config
+        if not cfg.configured:
+            raise LLMNotConfigured(
+                "LLM provider is not configured. Set LLM_BASE_URL and LLM_MODEL in .env."
+            )
+        payload: dict = {
+            "model": cfg.model,
+            "messages": [self._wire(m) for m in messages],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        headers = {"Content-Type": "application/json"}
+        if cfg.api_key:
+            headers["Authorization"] = f"Bearer {cfg.api_key}"
+        url = f"{cfg.base_url}/chat/completions"
+        started = time.monotonic()
+        content_parts: list[str] = []
+        calls: dict[int, dict] = {}
+        usage: dict = {}
+        try:
+            async with httpx.AsyncClient(timeout=cfg.timeout) as client:
+                async with client.stream("POST", url, json=payload, headers=headers) as response:
+                    if response.status_code >= 400:
+                        body = (await response.aread()).decode("utf-8", "replace")
+                        raise LLMError(f"LLM provider HTTP {response.status_code}: {body[:500]}")
+                    async for line in response.aiter_lines():
+                        line = line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if not data or data == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(data)
+                        except ValueError:
+                            continue
+                        if chunk.get("usage"):
+                            usage = chunk["usage"]
+                        for choice in chunk.get("choices") or []:
+                            delta = choice.get("delta") or {}
+                            piece = delta.get("content")
+                            if piece:
+                                content_parts.append(piece)
+                                yield {"type": "text", "text": piece}
+                            for frag in delta.get("tool_calls") or []:
+                                index = frag.get("index", 0)
+                                slot = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                                if frag.get("id"):
+                                    slot["id"] = frag["id"]
+                                function = frag.get("function") or {}
+                                if function.get("name"):
+                                    slot["name"] += function["name"]
+                                if function.get("arguments"):
+                                    slot["arguments"] += function["arguments"]
+        except httpx.HTTPError as exc:
+            raise LLMError(f"LLM provider unreachable at {url}: {exc}") from exc
+        tool_calls = [
+            {"id": slot["id"], "name": slot["name"], "arguments": slot["arguments"] or "{}"}
+            for _, slot in sorted(calls.items())
+            if slot["name"]
+        ]
+        yield {
+            "type": "final",
+            "result": ChatResult(
+                message=ChatMessage(
+                    role="assistant", content="".join(content_parts), tool_calls=tool_calls
+                ),
+                provider=cfg.provider or "openai-compatible",
+                model=cfg.model,
+                input_tokens=usage.get("prompt_tokens"),
+                output_tokens=usage.get("completion_tokens"),
+                latency_ms=int((time.monotonic() - started) * 1000),
+            ),
+        }
+
     @staticmethod
     def _wire(message: ChatMessage) -> dict:
         wire: dict = {"role": message.role, "content": message.content}
@@ -189,6 +336,34 @@ class FakeLLMClient:
         if callable(item):
             return item(self.requests[-1])
         return item
+
+    async def stream_round(self, messages, tools=None, temperature=0.7, max_tokens=1024) -> AsyncIterator[dict]:
+        """One streamed round: the scripted reply's text word by word, then the result."""
+        self.requests.append(
+            {"messages": list(messages), "tools": tools, "temperature": temperature, "max_tokens": max_tokens}
+        )
+        if not self._script:
+            raise LLMError("FakeLLMClient script exhausted")
+        item = self._script.pop(0)
+        result = item(self.requests[-1]) if callable(item) else item
+        content = result.message.content or ""
+        for word in content.split(" "):
+            yield {"type": "text", "text": word + " "}
+            await asyncio.sleep(0)
+        yield {"type": "final", "result": result}
+
+    async def stream(self, messages, temperature=0.7, max_tokens=1024) -> AsyncIterator[str]:
+        """Streams the next scripted ChatResult's content word by word."""
+        self.requests.append(
+            {"messages": list(messages), "tools": None, "temperature": temperature, "max_tokens": max_tokens}
+        )
+        if not self._script:
+            raise LLMError("FakeLLMClient script exhausted")
+        item = self._script.pop(0)
+        result = item(self.requests[-1]) if callable(item) else item
+        for word in (result.message.content or "").split(" "):
+            yield word + " "
+            await asyncio.sleep(0)
 
 
 _fake_client: FakeLLMClient | None = None

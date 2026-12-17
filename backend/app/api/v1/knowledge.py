@@ -10,9 +10,11 @@ Route shape:
 Uploads take real bytes (multipart). Processing is asynchronous: upload
 returns 202 with status=uploaded; poll the document for `ready`/`failed`.
 """
+import json
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db
@@ -229,6 +231,31 @@ async def reprocess_document(
     return await svc.reprocess_document(db, workspace_id, current_user, document_id)
 
 
+@router.get("/workspaces/{workspace_id}/brain/policy/chat/history")
+async def assistant_chat_history(
+    workspace_id: uuid.UUID,
+    limit: int = Query(default=100, ge=1, le=500),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The caller's own saved conversation with the assistant, oldest first."""
+    return await svc.assistant_chat_history(db, workspace_id, current_user, limit=limit)
+
+
+@router.delete(
+    "/workspaces/{workspace_id}/brain/policy/chat/history",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def clear_assistant_chat(
+    workspace_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Clear the caller's own conversation (other users' chats are untouched)."""
+    await svc.clear_assistant_chat(db, workspace_id, current_user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post("/workspaces/{workspace_id}/brain/policy/chat")
 async def policy_chat(
     workspace_id: uuid.UUID,
@@ -239,6 +266,33 @@ async def policy_chat(
     """The floating assistant chat: answers grounded in the company-policy store."""
     return await svc.policy_chat(
         db, workspace_id, current_user, payload.message, history=payload.history
+    )
+
+
+@router.post("/workspaces/{workspace_id}/brain/policy/chat/stream")
+async def policy_chat_stream(
+    workspace_id: uuid.UUID,
+    payload: PolicyChatRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Same answer as /policy/chat, streamed as server-sent events.
+
+    Each `data:` line is a JSON event: sources, delta (answer text), done or
+    error. Errors after the stream has started arrive as an `error` event.
+    """
+    events = svc.policy_chat_stream(
+        db, workspace_id, current_user, payload.message, history=payload.history
+    )
+
+    async def sse():
+        async for event in events:
+            yield f"data: {json.dumps(event)}\n\n"
+
+    return StreamingResponse(
+        sse(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

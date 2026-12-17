@@ -318,6 +318,22 @@ async def _broadcast_activity(run: AgentRun, tool_name: str) -> None:
     await presence.publish_event(str(run.workspace_id), event)
 
 
+async def _broadcast_delta(run: AgentRun, agent: Agent, text: str) -> None:
+    """Live answer text for the thinking row / work board of this run."""
+    if run.conversation_id is None or not text:
+        return
+    event = {
+        "type": "agent_delta",
+        "run_id": str(run.id),
+        "agent_id": str(run.agent_id),
+        "agent_name": agent.name,
+        "conversation_id": str(run.conversation_id),
+        "text": text,
+    }
+    await ws_manager.broadcast_conversation(run.workspace_id, run.conversation_id, event)
+    await presence.publish_event(str(run.workspace_id), event)
+
+
 async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     """Execute one queued AgentRun. Runs to completion (succeeded/failed/cancelled)."""
     result = await db.execute(select(AgentRun).where(AgentRun.id == run_id))
@@ -767,12 +783,28 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
     try:
         final_text = ""
         for _round in range(max(1, settings.agent_max_tool_rounds) + 1):
-            chat_result = await client.chat(
+            chat_result = None
+            pending = ""
+            last_flush = time.monotonic()
+            async for item in client.stream_round(
                 messages,
                 tools=tools or None,
                 temperature=agent.temperature,
                 max_tokens=agent.max_tokens,
-            )
+            ):
+                if item["type"] == "final":
+                    chat_result = item["result"]
+                    break
+                pending += item.get("text") or ""
+                # Throttled so a fast provider does not flood the socket.
+                if len(pending) >= 80 or time.monotonic() - last_flush >= 0.25:
+                    await _broadcast_delta(run, agent, pending)
+                    pending = ""
+                    last_flush = time.monotonic()
+            if pending:
+                await _broadcast_delta(run, agent, pending)
+            if chat_result is None:
+                raise LLMError("The model stream ended without a reply")
             provider_name = chat_result.provider
             model_name = chat_result.model
             if chat_result.input_tokens is not None:
