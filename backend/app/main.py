@@ -13,7 +13,9 @@ from app.api.v1 import communication as communication_api
 from app.api.v1 import computers as computers_api
 from app.api.v1 import integrations as integrations_api
 from app.api.v1 import knowledge as knowledge_api
+from app.api.v1 import mail as mail_api
 from app.api.v1 import project_tasks as project_tasks_api
+from app.api.v1 import push as push_api
 from app.api.v1 import websockets as websockets_api
 from app.api.v1 import workspaces as workspaces_api
 from app.core.config import get_settings
@@ -24,17 +26,22 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Scheduled routines (trigger=schedule) poll in-process in inline mode.
-    # In ARQ mode the worker runs the same poll (run_scheduled_routines).
-    task = None
+    # Scheduled routines (trigger=schedule) and agent schedules poll
+    # in-process in inline mode. In ARQ mode the worker runs the same polls
+    # (run_scheduled_routines / run_agent_schedules).
+    tasks: list[asyncio.Task] = []
     if settings.agent_execution_mode != "arq":
         from app.automation.scheduler import routine_loop
+        from app.services.approval_notifier import push_loop
+        from app.services.schedule_service import schedule_loop
 
-        task = asyncio.create_task(routine_loop())
+        tasks.append(asyncio.create_task(routine_loop()))
+        tasks.append(asyncio.create_task(schedule_loop()))
+        tasks.append(asyncio.create_task(push_loop()))
     try:
         yield
     finally:
-        if task is not None:
+        for task in tasks:
             task.cancel()
             try:
                 await task
@@ -60,6 +67,8 @@ app.include_router(agents_api.router, prefix=settings.api_v1_prefix)
 app.include_router(computers_api.router, prefix=settings.api_v1_prefix)
 app.include_router(knowledge_api.router, prefix=settings.api_v1_prefix)
 app.include_router(integrations_api.router, prefix=settings.api_v1_prefix)
+app.include_router(mail_api.router, prefix=settings.api_v1_prefix)
+app.include_router(push_api.router, prefix=settings.api_v1_prefix)
 app.include_router(analytics_api.router, prefix=settings.api_v1_prefix)
 app.include_router(automations_api.router, prefix=settings.api_v1_prefix)
 app.include_router(websockets_api.router, prefix=settings.api_v1_prefix)

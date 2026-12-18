@@ -44,6 +44,7 @@ from app.models.knowledge import (  # noqa: F401
     KnowledgeRelationship,
     SourceKind,
 )
+from app.models.notification import PushDevice, PushProvider  # noqa: F401
 from app.models.project_task import (  # noqa: F401
     Comment,
     Label,
@@ -97,6 +98,8 @@ __all__ = [
     "MessageReaction",
     "OAuthState",
     "Project",
+    "PushDevice",
+    "PushProvider",
     "SnapshotPeriod",
     "SourceKind",
     "StepStatus",

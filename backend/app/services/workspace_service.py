@@ -344,7 +344,9 @@ async def accept_invitation(
 async def list_activity(
     db: AsyncSession, workspace_id: uuid.UUID, user: User, limit: int = 50, offset: int = 0
 ) -> list[WorkspaceActivity]:
-    await require_membership(db, workspace_id, user)
+    # The audit log is Manager-only: it shows what everyone did, including
+    # members and their runs, which a Member should not read.
+    await require_manager(db, workspace_id, user)
     result = await db.execute(
         select(WorkspaceActivity)
         .where(WorkspaceActivity.workspace_id == workspace_id)

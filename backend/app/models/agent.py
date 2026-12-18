@@ -224,6 +224,10 @@ class AgentRun(Base, TimestampMixin):
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tools_used: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # Set when this run handed its work to another agent (see the handoff
+    # tool): who took it over and why. The target's own run has kind
+    # "handoff", so the UI can draw the chain from these rows alone.
+    handoff: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     post_reply: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
@@ -232,3 +236,48 @@ class AgentRun(Base, TimestampMixin):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     agent: Mapped[Agent] = relationship(back_populates="runs")
+
+
+class AgentSchedule(Base, TimestampMixin):
+    """A recurring agent run, e.g. a meeting digest that summarises the
+    calendar into a channel on an interval. Each firing creates a real
+    AgentRun (kind "scheduled") and stamps last_run_at, so the runner is
+    idempotent and the history is inspectable like any other run.
+    """
+
+    __tablename__ = "agent_schedules"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_uuid)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # The channel the agent's notes are posted in.
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # meeting_notes | custom. meeting_notes reads the calendar window first.
+    kind: Mapped[str] = mapped_column(String(30), nullable=False, default="meeting_notes")
+    prompt: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # How often it fires (interval mode), and how far ahead/back the calendar
+    # window looks.
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=3600)
+    # Cron mode: a 5-field expression evaluated in timezone_name, e.g.
+    # "0 9 * * 1-5" = weekdays at 09:00. Empty = interval mode. The optional
+    # hour window limits which firings are allowed (e.g. 8..18).
+    cron_expression: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    timezone_name: Mapped[str] = mapped_column(String(60), nullable=False, default="")
+    window_start_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    window_end_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    window_hours_before: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    window_hours_after: Mapped[int] = mapped_column(Integer, nullable=False, default=24)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    created_by_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

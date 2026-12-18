@@ -10,10 +10,11 @@ persistent source of truth.
 import uuid
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db
-from app.models.communication import Conversation
+from app.models.communication import Conversation, Message
 from app.models.workspace import User
 from app.schemas.communication import (
     ChannelCreate,
@@ -254,7 +255,22 @@ async def list_messages(
         parent_id=parent_id, thread_root=thread_root, limit=limit, offset=offset, before_id=before_id,
     )
     response.headers["X-Total-Count"] = str(total)
-    return [_message_out(m) for m in messages]
+    out = [_message_out(m) for m in messages]
+    if out and parent_id is None:
+        # The channel hides thread replies, so each message carries its real
+        # reply count (replies themselves are not loaded for every message).
+        counts = dict(
+            (
+                await db.execute(
+                    select(Message.parent_id, func.count(Message.id))
+                    .where(Message.parent_id.in_([m.id for m in messages]))
+                    .group_by(Message.parent_id)
+                )
+            ).all()
+        )
+        for item in out:
+            item.reply_count = int(counts.get(item.id, 0))
+    return out
 
 
 @router.get("/workspaces/{workspace_id}/conversations/{conversation_id}/messages/pinned")

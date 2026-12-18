@@ -15,6 +15,7 @@
   var filesPane = document.getElementById('filesPane');
   var pinnedPane = document.getElementById('pinnedPane');
   var tasksPane = document.getElementById('tasksPane');
+  var digestPane = document.getElementById('digestPane');
   tabs.forEach(function (tab) {
     tab.addEventListener('click', function () {
       tabs.forEach(function (t) { t.classList.remove('active'); });
@@ -25,6 +26,7 @@
       if (filesPane) filesPane.hidden = name !== 'Files';
       if (pinnedPane) pinnedPane.hidden = name !== 'Pinned';
       if (tasksPane) tasksPane.hidden = name !== 'Tasks';
+      if (digestPane) digestPane.hidden = name !== 'Digest';
     });
   });
 

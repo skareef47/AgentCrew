@@ -180,3 +180,7 @@ class AutomationApproval(Base, TimestampMixin):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decision_note: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Delivery state of the push notice to Managers' phones:
+    # {"attempts", "sent", "delivered", "last_error", "at"}. Managed by
+    # app.services.approval_notifier; never holds message content.
+    push_state: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)

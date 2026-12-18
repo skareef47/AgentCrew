@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>happy — demo group | AgentCrew</title>
-<link rel="stylesheet" href="styles.css?v=1797700013" />
+<link rel="stylesheet" href="styles.css?v=1797623627" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 </head>
@@ -184,12 +184,35 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M8.3 7.2 15.6 7.8M18 10.5c0 4-6 3.5-9.5 5.3"/></svg>
           Brain
         </button>
-        <button class="round-btn" aria-label="Notifications"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/></svg></button>
+        <button class="round-btn notif-btn" id="notifBtn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" title="Notifications"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/></svg><span class="notif-badge" id="notifBadge" hidden></span></button>
+        <div class="notif-panel" id="notifPanel" role="menu" aria-label="Notifications" hidden>
+          <div class="notif-head">
+            <span class="notif-title">Notifications</span>
+            <button type="button" class="notif-mark-read" id="notifMarkRead">Mark all read</button>
+          </div>
+          <div class="notif-list" id="notifList">
+            <div class="notif-empty">Loading…</div>
+          </div>
+        </div>
+        <button class="round-btn" id="inboxBtn" aria-label="Inbox" title="Inbox"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7 8.5 6 8.5-6"/></svg></button>
         <button class="round-btn" id="calendarBtn" aria-label="Calendar"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10.5h18"/></svg></button>
       </div>
     </div>
 
     <section class="panel" id="demoPanel">
+      <div class="palette" id="commandPalette" hidden>
+        <div class="palette-bar">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="paletteInput" type="text" placeholder="Jump to a channel, view or agent…" autocomplete="off" spellcheck="false" aria-label="Command palette">
+          <kbd class="palette-kbd">Esc</kbd>
+        </div>
+        <div class="palette-list" id="paletteList" role="listbox" aria-label="Commands"></div>
+        <div class="palette-foot">
+          <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+          <span><kbd>Enter</kbd> open</span>
+          <span><kbd>Esc</kbd> close</span>
+        </div>
+      </div>
       <div id="channelView">
       <header class="panel-head">
         <div class="panel-title">
@@ -212,6 +235,7 @@
         <button class="tab" role="tab" data-tab="Files">Files</button>
         <button class="tab" role="tab" data-tab="Pinned">Pinned</button>
         <button class="tab" role="tab" data-tab="Tasks">Tasks</button>
+        <button class="tab" role="tab" data-tab="Digest">Digest</button>
       </nav>
 
       <div id="messagesPane">
@@ -500,6 +524,87 @@
           <p class="tasks-empty" id="tasksEmpty">No agent is currently running in this conversation.</p>
         </div>
       </div><!-- /tasksPane -->
+
+      <!-- ============ DIGEST PANE (meeting notes schedules) ============ -->
+      <div class="digest-pane pane-page" id="digestPane" hidden>
+        <div class="digest-scroll">
+          <div class="digest-head">
+            <div>
+              <h2>Meeting digest</h2>
+              <p class="digest-sub">An agent reads your calendar on a schedule and posts the notes here.</p>
+            </div>
+            <button type="button" class="new-task-btn" id="newDigestBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              New digest
+            </button>
+          </div>
+          <form class="digest-form" id="digestForm" hidden>
+            <label class="digest-field">
+              <span>Agent</span>
+              <select id="digestAgentSelect" aria-label="Agent"></select>
+            </label>
+            <label class="digest-field">
+              <span>Post notes in</span>
+              <select id="digestChannelSelect" aria-label="Channel"></select>
+            </label>
+            <label class="digest-field">
+              <span>Name</span>
+              <input type="text" id="digestNameInput" maxlength="200" placeholder="Morning meeting notes" aria-label="Digest name">
+            </label>
+            <label class="digest-field">
+              <span>When</span>
+              <select id="digestWhenSelect" aria-label="When to run">
+                <option value="cron" selected>On a schedule (cron)</option>
+                <option value="interval">Every N</option>
+              </select>
+            </label>
+            <label class="digest-field" id="digestCronField">
+              <span>Cron (min hour day month weekday)</span>
+              <input type="text" id="digestCronInput" maxlength="100" value="0 9 * * 1-5" placeholder="0 9 * * 1-5" aria-label="Cron expression" spellcheck="false">
+            </label>
+            <label class="digest-field" id="digestTzField">
+              <span>Timezone</span>
+              <input type="text" id="digestTzInput" maxlength="60" placeholder="e.g. America/New_York (UTC if empty)" aria-label="Timezone" spellcheck="false">
+            </label>
+            <label class="digest-field" id="digestWindowField">
+              <span>Only between (optional)</span>
+              <select id="digestHourStartSelect" aria-label="Window start hour">
+                <option value="">Any hour</option>
+              </select>
+              <select id="digestHourEndSelect" aria-label="Window end hour">
+                <option value="">Any hour</option>
+              </select>
+            </label>
+            <label class="digest-field" id="digestIntervalField" hidden>
+              <span>Every</span>
+              <select id="digestIntervalSelect" aria-label="Interval">
+                <option value="3600">Hour</option>
+                <option value="21600">6 hours</option>
+                <option value="86400" selected>Day</option>
+                <option value="604800">Week</option>
+              </select>
+            </label>
+            <label class="digest-field">
+              <span>Look ahead</span>
+              <select id="digestWindowSelect" aria-label="Look ahead">
+                <option value="24" selected>24 hours</option>
+                <option value="72">3 days</option>
+                <option value="168">7 days</option>
+              </select>
+            </label>
+            <label class="digest-field digest-field-wide">
+              <span>Extra instructions (optional)</span>
+              <input type="text" id="digestPromptInput" maxlength="2000" placeholder="e.g. call out anything with the client" aria-label="Extra instructions">
+            </label>
+            <div class="digest-form-actions">
+              <button type="submit" class="task-add-btn">Create digest</button>
+              <button type="button" class="task-cancel-form-btn" id="digestFormCancel">Cancel</button>
+            </div>
+          </form>
+          <div id="digestList"></div>
+          <p class="digest-empty" id="digestEmpty" hidden>No digests yet. Create one and the agent will post meeting notes on schedule.</p>
+        </div>
+      </div><!-- /digestPane -->
 
       <!-- ============ COMPUTER PANEL ============ -->
       <aside class="computer-panel" id="computerPanel" hidden>
@@ -797,6 +902,7 @@
         <div class="settings-tabs" role="tablist" aria-label="Settings sections">
           <button type="button" class="settings-tab active" data-tab="integrations" role="tab">Integrations</button>
           <button type="button" class="settings-tab" data-tab="account" role="tab">Account</button>
+          <button type="button" class="settings-tab" data-tab="audit" role="tab">Audit log</button>
         </div>
 
         <section class="settings-pane" id="settingsIntegrations" role="tabpanel">
@@ -825,6 +931,64 @@
           <div class="settings-account-row"><span>Role</span><span id="settingsAccountRole">Member</span></div>
           <button type="button" class="settings-signout" id="settingsSignOutBtn">Sign out</button>
         </section>
+
+        <section class="settings-pane" id="settingsAudit" role="tabpanel" hidden>
+          <div class="settings-toolbar">
+            <div class="settings-filters" id="auditFilters" role="group" aria-label="Filter audit entries">
+              <button type="button" class="settings-filter active" data-filter="all">All</button>
+              <button type="button" class="settings-filter" data-filter="agents">Agents</button>
+              <button type="button" class="settings-filter" data-filter="members">Members</button>
+              <button type="button" class="settings-filter" data-filter="channels">Channels</button>
+              <button type="button" class="settings-filter" data-filter="workspace">Workspace</button>
+            </div>
+            <button type="button" class="settings-back" id="auditRefreshBtn">Refresh</button>
+          </div>
+          <div class="settings-table-head audit-head">
+            <span>Who</span><span>What</span><span>Target</span><span>When</span>
+          </div>
+          <div class="settings-list audit-list" id="auditList">
+            <div class="settings-loading" id="auditLoading">Loading activity…</div>
+          </div>
+          <button type="button" class="audit-more" id="auditMoreBtn" hidden>Load more</button>
+        </section>
+      </div>
+
+      <!-- ============ INBOX VIEW ============ -->
+      <div class="inbox-view" id="inboxView" hidden>
+        <div class="inbox-head">
+          <div class="inbox-title">
+            <h2>Inbox</h2>
+            <span class="inbox-account" id="inboxAccount"></span>
+          </div>
+          <div class="inbox-head-right">
+            <div class="inbox-search-wrap">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input type="search" id="inboxSearch" placeholder="Search mail" aria-label="Search mail">
+            </div>
+            <button class="head-icon" id="inboxRefreshBtn" aria-label="Refresh" title="Refresh">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+            </button>
+            <button class="head-icon" id="inboxCloseBtn" aria-label="Close inbox">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="inbox-body">
+          <aside class="inbox-folders" id="inboxFolders"></aside>
+          <section class="inbox-list-col">
+            <div class="inbox-list-head" id="inboxListHead">Inbox</div>
+            <div class="inbox-list" id="inboxList"></div>
+          </section>
+          <section class="inbox-reader" id="inboxReader">
+            <div class="inbox-reader-empty" id="inboxReaderEmpty">
+              <div class="inbox-empty-icon">
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7 8.5 6 8.5-6"/></svg>
+              </div>
+              <p>Select a message to read it.</p>
+            </div>
+            <div class="inbox-reader-card" id="inboxReaderCard" hidden></div>
+          </section>
+        </div>
       </div>
 
       <!-- ============ CALENDAR VIEW ============ -->
@@ -936,6 +1100,28 @@
       <!-- ============ RIGHT SIDE PANEL (one panel only: file preview OR live board) ============ -->
       <aside class="side-pane" id="sidePane" hidden>
         <div class="file-preview-resizer" id="filePreviewResizer" title="Drag to resize"></div>
+      <!-- ============ THREAD PANEL (replies to one message, so the channel stays short) ============ -->
+      <div class="thread-pane" id="threadPane">
+        <header class="thread-head">
+          <div class="thread-title">
+            <span class="thread-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 21l1.9-5.2a8.4 8.4 0 0 1-.9-4A8.4 8.4 0 0 1 12.5 3a8.4 8.4 0 0 1 8.5 8.5z"/></svg></span>
+            <div>
+              <div class="thread-name" id="threadName">Thread</div>
+              <div class="thread-sub" id="threadSub">Replies</div>
+            </div>
+          </div>
+          <button type="button" class="thread-close no-drag" id="threadCloseBtn" aria-label="Close thread"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        </header>
+        <div class="thread-scroll" id="threadScroll">
+          <div class="thread-root" id="threadRoot"></div>
+          <div class="thread-divider"><span id="threadCountLabel">Replies</span></div>
+          <div class="thread-replies" id="threadReplies"></div>
+        </div>
+        <div class="thread-composer">
+          <textarea id="threadInput" rows="1" placeholder="Reply in thread" aria-label="Reply in thread"></textarea>
+          <button type="button" class="thread-send" id="threadSendBtn" aria-label="Send reply"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        </div>
+      </div>
       <div class="file-preview-pane" id="filePreviewPane">
         <header class="file-preview-head">
           <div class="file-preview-title">
@@ -1327,8 +1513,8 @@
   </div>
 </div>
 
-<script src="api.js?v=1797700013"></script>
+<script src="api.js?v=1797624375"></script>
 <script src="app.js?v=1797700013"></script>
-<script src="live.js?v=1797700013"></script>
+<script src="live.js?v=1797624221"></script>
 </body>
 </html>

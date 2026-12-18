@@ -201,6 +201,23 @@ class Settings(BaseSettings):
     browser_use_auto_start: bool = True
 
 
+    # ---------------- Push notifications (mobile approval app) ----------------
+    # Risky steps that wait for a Manager are pushed to that Manager's phone.
+    # EXPO_ACCESS_TOKEN is optional (needed only when the Expo project has
+    # "enhanced security"). FCM needs a service-account JSON file path, kept
+    # outside the repo. A webhook device needs no credentials. With nothing
+    # configured, notifications are recorded as skipped and reported honestly.
+    expo_push_url: str = "https://exp.host/--/api/v2/push/send"
+    expo_access_token: str = ""
+    fcm_service_account_file: str = ""
+    fcm_project_id: str = ""
+    push_timeout_seconds: float = 15.0
+    # How often the notifier looks for un-notified pending approvals.
+    push_poll_seconds: int = 10
+    # After this many failed deliveries a notification is no longer retried.
+    push_max_attempts: int = 5
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

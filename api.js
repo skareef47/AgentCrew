@@ -143,6 +143,8 @@
       return request('POST', '/workspaces/' + ws + '/conversations/' + conv + '/messages', { body: payload });
     },
     listPinned: function (ws, conv) { return request('GET', '/workspaces/' + ws + '/conversations/' + conv + '/messages/pinned'); },
+    listThread: function (ws, conv, msg) { return request('GET', '/workspaces/' + ws + '/conversations/' + conv + '/messages/' + msg + '/thread'); },
+    getMessage: function (ws, conv, msg) { return request('GET', '/workspaces/' + ws + '/conversations/' + conv + '/messages/' + msg); },
     pinMessage: function (ws, conv, msg) { return request('POST', '/workspaces/' + ws + '/conversations/' + conv + '/messages/' + msg + '/pin'); },
     unpinMessage: function (ws, conv, msg) { return request('POST', '/workspaces/' + ws + '/conversations/' + conv + '/messages/' + msg + '/unpin'); },
 
@@ -161,6 +163,24 @@
     deleteAgent: function (ws, id) { return request('DELETE', '/workspaces/' + ws + '/agents/' + id); },
     invokeAgent: function (ws, agentId, payload) { return request('POST', '/workspaces/' + ws + '/agents/' + agentId + '/invoke', { body: payload }); },
     cancelAgentRun: function (ws, runId) { return request('POST', '/workspaces/' + ws + '/agent-runs/' + runId + '/cancel'); },
+    listAgentRuns: function (ws, opts) { return request('GET', '/workspaces/' + ws + '/agent-runs' + qs(opts || null)); },
+    listApprovals: function (ws, opts) { return request('GET', '/workspaces/' + ws + '/automations/approvals' + qs(opts || null)); },
+    decideApproval: function (ws, executionId, approve, note) {
+      return request('POST', '/workspaces/' + ws + '/automations/executions/' + executionId + '/decide', {
+        body: { approve: !!approve, note: note || '' },
+      });
+    },
+    listSchedules: function (ws) { return request('GET', '/workspaces/' + ws + '/schedules'); },
+    createSchedule: function (ws, payload) { return request('POST', '/workspaces/' + ws + '/schedules', { body: payload }); },
+    updateSchedule: function (ws, id, payload) { return request('PATCH', '/workspaces/' + ws + '/schedules/' + id, { body: payload }); },
+    deleteSchedule: function (ws, id) { return request('DELETE', '/workspaces/' + ws + '/schedules/' + id); },
+    runScheduleNow: function (ws, id) { return request('POST', '/workspaces/' + ws + '/schedules/' + id + '/run'); },
+
+    // Inbox: the connected mailbox, read in the app (not just agent tools).
+    mailFolders: function (ws) { return request('GET', '/workspaces/' + ws + '/mail/folders'); },
+    mailThreads: function (ws, opts) { return request('GET', '/workspaces/' + ws + '/mail/messages' + qs(opts || null)); },
+    mailMessage: function (ws, id) { return request('GET', '/workspaces/' + ws + '/mail/messages/' + encodeURIComponent(id)); },
+    markMailRead: function (ws, id) { return request('POST', '/workspaces/' + ws + '/mail/messages/' + encodeURIComponent(id) + '/read'); },
     listConversationAgents: function (ws, conv) { return request('GET', '/workspaces/' + ws + '/conversations/' + conv + '/agents'); },
     linkAgent: function (ws, conv, payload) { return request('POST', '/workspaces/' + ws + '/conversations/' + conv + '/agents', { body: payload }); },
     llmStatus: function (ws) { return request('GET', '/workspaces/' + ws + '/llm/status'); },

@@ -46,6 +46,99 @@
     setTimeout(function () { t.classList.remove('show'); }, 2600);
   }
   function esc(s) { return (s === null || s === undefined) ? '' : String(s); }
+
+  // ---- Message text rendering ----
+  // Agent answers are markdown-ish text with ``` code fences. Prose is set as
+  // plain text (never as HTML from the model), and a fence becomes a real
+  // code block with its own box, language label and Copy button.
+  function renderRichText(mount, text) {
+    if (!mount) return;
+    mount.innerHTML = '';
+    var raw = String(text || '');
+    // Tokenize fence markers instead of one big regex: a marker opens or
+    // closes a block, wherever it sits (own line, or glued to prose as models
+    // often write it). An unclosed fence still renders as code, so a
+    // half-streamed answer is readable.
+    var marker = /```([^\n`]*)\n?/g;
+    var last = 0;
+    var match;
+    var open = null;
+    function addProse(chunk) {
+      chunk = chunk.replace(/^\n/, '').replace(/\n$/, '');
+      if (!chunk) return;
+      var p = document.createElement('div');
+      p.className = 'rt-prose';
+      inlineRich(p, chunk);
+      mount.appendChild(p);
+    }
+    while ((match = marker.exec(raw)) !== null) {
+      if (open) {
+        mount.appendChild(codeBlock(open.lang, raw.slice(open.start, match.index)));
+        open = null;
+      } else {
+        addProse(raw.slice(last, match.index));
+        open = { lang: match[1], start: marker.lastIndex };
+      }
+      last = marker.lastIndex;
+    }
+    if (open) mount.appendChild(codeBlock(open.lang, raw.slice(open.start)));
+    else addProse(raw.slice(last));
+  }
+
+  function inlineRich(parent, chunk) {
+    // Only a small, safe subset: `code` and **bold**. Everything else stays text.
+    var re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+    var last = 0;
+    var m;
+    while ((m = re.exec(chunk)) !== null) {
+      if (m.index > last) parent.appendChild(document.createTextNode(chunk.slice(last, m.index)));
+      var piece = m[0];
+      if (piece.charAt(0) === '`') {
+        parent.appendChild(el('code', 'rt-inline-code', piece.slice(1, -1)));
+      } else {
+        parent.appendChild(el('strong', '', piece.slice(2, -2)));
+      }
+      last = re.lastIndex;
+    }
+    if (last < chunk.length) parent.appendChild(document.createTextNode(chunk.slice(last)));
+  }
+
+  function codeBlock(lang, code) {
+    var box = document.createElement('div');
+    box.className = 'code-block';
+    var head = document.createElement('div');
+    head.className = 'code-block-head';
+    var label = el('span', 'code-block-lang', String(lang || '').trim().split(/\s+/)[0] || 'code');
+    var copy = el('button', 'code-block-copy', 'Copy');
+    copy.type = 'button';
+    copy.addEventListener('click', function () {
+      var done = function () {
+        copy.textContent = 'Copied';
+        setTimeout(function () { copy.textContent = 'Copy'; }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(done, done);
+      } else {
+        var area = document.createElement('textarea');
+        area.value = code;
+        document.body.appendChild(area);
+        area.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        area.remove();
+        done();
+      }
+    });
+    head.appendChild(label);
+    head.appendChild(copy);
+    var pre = document.createElement('pre');
+    pre.className = 'code-block-pre';
+    var codeEl = document.createElement('code');
+    codeEl.textContent = code.replace(/\n$/, '');
+    pre.appendChild(codeEl);
+    box.appendChild(head);
+    box.appendChild(pre);
+    return box;
+  }
   function initials(name) {
     name = (name || '?').trim();
     var parts = name.split(/\s+/).filter(Boolean);
@@ -347,7 +440,7 @@
     if (composer) composer.placeholder = 'Message ' + name;
   }
 
-  var openPreview = { att: null, width: 520, boardWidth: 760 };
+  var openPreview = { att: null, width: 520, boardWidth: 760, threadWidth: 460 };
 
   function fmtBytes(n) {
     if (typeof n !== 'number' || !n) return '';
@@ -392,15 +485,20 @@
     var pane = $('sidePane');
     if (!pane) return;
     var panel = pane.closest('.panel');
-    pane.classList.remove('show-file', 'show-board');
+    pane.classList.remove('show-file', 'show-board', 'show-thread');
     if (mode) {
       pane.hidden = false;
-      pane.classList.add(mode === 'board' ? 'show-board' : 'show-file');
-      pane.style.flexBasis = (mode === 'board' ? openPreview.boardWidth : openPreview.width) + 'px';
+      pane.classList.add(mode === 'board' ? 'show-board' : (mode === 'thread' ? 'show-thread' : 'show-file'));
+      var width = mode === 'board' ? openPreview.boardWidth : (mode === 'thread' ? openPreview.threadWidth : openPreview.width);
+      pane.style.flexBasis = width + 'px';
       if (panel) panel.classList.add('side-split');
     } else {
       pane.hidden = true;
       if (panel) panel.classList.remove('side-split');
+    }
+    if (mode !== 'thread') {
+      var paneEl = $('messagesPane');
+      if (paneEl) paneEl.classList.remove('thread-open');
     }
   }
 
@@ -1249,6 +1347,7 @@
           var maxW = Math.round(window.innerWidth * 0.78);
           next = Math.max(340, Math.min(maxW, next));
           if (pane.classList.contains('show-board')) openPreview.boardWidth = next;
+          else if (pane.classList.contains('show-thread')) openPreview.threadWidth = next;
           else openPreview.width = next;
           pane.style.flexBasis = next + 'px';
         }
@@ -1432,7 +1531,8 @@
     }
   }
 
-  function messageRow(msg) {
+  function messageRow(msg, opts) {
+    opts = opts || {};
     var authorName = displayName(msg.author_id);
     var agent = state.agentBySystemUser[msg.author_id];
     var row = document.createElement('div');
@@ -1472,7 +1572,7 @@
 
     var body = document.createElement('div');
     body.className = 'msg-body';
-    body.textContent = msg.body || '';
+    renderRichText(body, msg.body);
 
     // File attachments (e.g. agent-generated .xlsx) — chip with Open /
     // link / download actions, like the reference file header.
@@ -1571,6 +1671,26 @@
 
     wrap.appendChild(head);
     wrap.appendChild(body);
+    // Replies to this message live in a thread, not the channel: a count
+    // opens them, and the reply action starts one when there are none yet.
+    var threadCount = msg.reply_count || (msg.replies ? msg.replies.length : 0);
+    if (!opts.inThread) {
+      var footer = document.createElement('div');
+      footer.className = 'msg-thread-foot';
+      var replyBtn = document.createElement('button');
+      replyBtn.type = 'button';
+      replyBtn.className = 'msg-reply-btn';
+      replyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17l-5-5 5-5"/><path d="M4 12h11a5 5 0 0 1 5 5v2"/></svg>';
+      replyBtn.appendChild(document.createTextNode(threadCount ? threadCount + (threadCount === 1 ? ' reply' : ' replies') : 'Reply'));
+      replyBtn.title = threadCount ? 'Open thread' : 'Reply in a thread';
+      if (threadCount) replyBtn.classList.add('has-replies');
+      replyBtn.addEventListener('click', function (ev2) {
+        ev2.stopPropagation();
+        openThread(msg);
+      });
+      footer.appendChild(replyBtn);
+      wrap.appendChild(footer);
+    }
     row.appendChild(wrap);
     row.tabIndex = 0;
     row.title = 'Double-click to pin/unpin';
@@ -2007,7 +2127,7 @@
           task.parentNode.insertBefore(replyEl, task.nextSibling);
         }
       }
-      if (replyEl) replyEl.textContent = info.reply;
+      if (replyEl) renderRichText(replyEl, info.reply);
       var scroller = $('panelScroll');
       if (scroller && row) scroller.scrollTop = scroller.scrollHeight;
     }
@@ -2037,7 +2157,7 @@
       replyEl.appendChild(body);
       stepsEl.appendChild(replyEl);
     }
-    replyEl.querySelector('.work-step-reply-text').textContent = workBoard.reply;
+    renderRichText(replyEl.querySelector('.work-step-reply-text'), workBoard.reply);
     var empty = $('workBoardEmpty');
     if (empty) empty.hidden = true;
     stepsEl.scrollTop = stepsEl.scrollHeight;
@@ -2841,9 +2961,241 @@
         container.appendChild(messageRow(m));
       });
     }
+    restoreHandoffCards();
     renderThinkingRows();
     var scroller = $('panelScroll');
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  // ---------------- handoffs ----------------
+  // One agent handing its work to another. Drawn as a card in the channel:
+  // who passed it, who took it, why, and what was passed. Cards are kept per
+  // conversation so switching back restores them.
+  function handoffCard(data) {
+    var card = document.createElement('div');
+    card.className = 'handoff-card';
+    card.dataset.handoffRunId = data.from_run_id || '';
+
+    var head = document.createElement('div');
+    head.className = 'handoff-head';
+    var icon = document.createElement('span');
+    icon.className = 'handoff-icon';
+    icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h13"/><path d="M13 6l6 6-6 6"/></svg>';
+    var title = document.createElement('span');
+    title.className = 'handoff-title';
+    title.textContent = 'Agent handoff';
+    var when = document.createElement('span');
+    when.className = 'handoff-when';
+    when.textContent = data.at ? fmtTime(data.at) : '';
+    head.appendChild(icon); head.appendChild(title); head.appendChild(when);
+    card.appendChild(head);
+
+    var flow = document.createElement('div');
+    flow.className = 'handoff-flow';
+    var from = document.createElement('span');
+    from.className = 'handoff-agent';
+    var fromColor = data.from_agent_color || '#7c5cff';
+    from.style.setProperty('--hc', fromColor);
+    from.style.background = fromColor + '1f';
+    from.style.color = fromColor;
+    from.textContent = data.from_agent_name || 'An agent';
+    var mid = document.createElement('span');
+    mid.className = 'handoff-arrow';
+    mid.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h14"/><path d="M14 7l5 5-5 5"/></svg>';
+    var to = document.createElement('span');
+    to.className = 'handoff-agent';
+    var toColor = data.to_agent_color || '#7c5cff';
+    to.style.setProperty('--hc', toColor);
+    to.style.background = toColor + '1f';
+    to.style.color = toColor;
+    to.textContent = data.to_agent_name || 'another agent';
+    flow.appendChild(from); flow.appendChild(mid); flow.appendChild(to);
+    card.appendChild(flow);
+
+    if (data.reason) {
+      var why = document.createElement('div');
+      why.className = 'handoff-reason';
+      var whyLabel = document.createElement('span');
+      whyLabel.className = 'handoff-label';
+      whyLabel.textContent = 'Why';
+      var whyText = document.createElement('span');
+      whyText.textContent = data.reason;
+      why.appendChild(whyLabel); why.appendChild(whyText);
+      card.appendChild(why);
+    }
+    if (data.summary) {
+      var passed = document.createElement('div');
+      passed.className = 'handoff-summary';
+      var sLabel = document.createElement('span');
+      sLabel.className = 'handoff-label';
+      sLabel.textContent = 'Passed on';
+      var sText = document.createElement('span');
+      sText.textContent = data.summary;
+      passed.appendChild(sLabel); passed.appendChild(sText);
+      card.appendChild(passed);
+    }
+    return card;
+  }
+
+  function addHandoffCard(data) {
+    if (!state.handoffs) state.handoffs = {};
+    var key = state.activeChannelId || 'none';
+    if (!state.handoffs[key]) state.handoffs[key] = [];
+    if (data.from_run_id && state.handoffs[key].some(function (h) { return h.from_run_id === data.from_run_id; })) return;
+    state.handoffs[key].push(data);
+    var container = $('messages');
+    if (container && state.activeChannelId) {
+      container.appendChild(handoffCard(data));
+      renderThinkingRows();
+      var scroller = $('panelScroll');
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    }
+  }
+
+  function restoreHandoffCards() {
+    var container = $('messages');
+    if (!container) return;
+    var list = (state.handoffs && state.handoffs[state.activeChannelId]) || [];
+    list.forEach(function (h) { container.appendChild(handoffCard(h)); });
+  }
+
+  function loadHandoffs(conversationId) {
+    if (!state.workspace || !conversationId) return Promise.resolve([]);
+    return API.listAgentRuns(state.workspace.id, { limit: 50 }).then(function (res) {
+      var items = (res && res.items) || res || [];
+      if (!state.handoffs) state.handoffs = {};
+      state.handoffs[conversationId] = items
+        .filter(function (r) { return r.handoff && String(r.conversation_id) === String(conversationId); })
+        .sort(function (a, b) { return String(a.created_at) < String(b.created_at) ? -1 : 1; })
+        .map(function (r) {
+          var h = r.handoff;
+          return {
+            from_run_id: r.id,
+            from_agent_name: (agentById(r.agent_id) || {}).name || 'An agent',
+            from_agent_color: (agentById(r.agent_id) || {}).profile_color || '#7c5cff',
+            to_agent_id: h.to_agent_id,
+            to_agent_name: h.to_agent_name,
+            to_agent_color: h.to_agent_color,
+            reason: h.reason || '',
+            summary: h.summary || '',
+            at: h.at
+          };
+        });
+      return state.handoffs[conversationId];
+    }).catch(function () { return []; }).then(function (list) {
+      // Render once the cards are known, so they sit with their messages.
+      if (String(state.activeChannelId) === String(conversationId)) renderMessages();
+      return list;
+    });
+  }
+
+  // ---------------- threads ----------------
+  // Replies to one message, shown in the side panel so the channel stays a
+  // list of topics. The backend already routes agent replies to a thread
+  // message back into that thread; this is the view and the reply box.
+  var thread = { rootId: null, root: null, replies: [] };
+
+  function threadReplyCount() {
+    var root = state.messages.filter(function (m) { return String(m.id) === String(thread.rootId); })[0];
+    if (root && typeof root.reply_count === 'number') return root.reply_count;
+    return thread.replies.length;
+  }
+
+  function updateThreadBadge() {
+    var root = state.messages.filter(function (m) { return String(m.id) === String(thread.rootId); })[0];
+    if (root) root.reply_count = thread.replies.length;
+    var row = document.querySelector('.msg-row[data-message-id="' + thread.rootId + '"] .msg-reply-btn');
+    if (row) {
+      var n = thread.replies.length;
+      row.lastChild.nodeValue = n ? n + (n === 1 ? ' reply' : ' replies') : 'Reply';
+      row.classList.toggle('has-replies', n > 0);
+    }
+  }
+
+  function renderThread() {
+    if (!$('threadRoot')) return;
+    var rootMount = $('threadRoot');
+    rootMount.innerHTML = '';
+    if (thread.root) {
+      rootMount.appendChild(messageRow(thread.root, { inThread: true }));
+    }
+    var list = $('threadReplies');
+    list.innerHTML = '';
+    thread.replies.forEach(function (m) {
+      list.appendChild(messageRow(m, { inThread: true }));
+    });
+    var n = thread.replies.length;
+    var countEl = $('threadCountLabel');
+    if (countEl) countEl.textContent = n ? n + (n === 1 ? ' reply' : ' replies') : 'No replies yet';
+    var sub = $('threadSub');
+    if (sub) sub.textContent = n ? n + (n === 1 ? ' reply' : ' replies') : 'Start the thread';
+    updateThreadBadge();
+    var scroll = $('threadScroll');
+    if (scroll) scroll.scrollTop = scroll.scrollHeight;
+  }
+
+  function loadThreadReplies() {
+    if (!thread.rootId || !state.activeChannelId || !state.workspace) return Promise.resolve();
+    return API.listThread(state.workspace.id, state.activeChannelId, thread.rootId)
+      .then(function (msgs) {
+        thread.replies = msgs || [];
+        renderThread();
+      })
+      .catch(function (e) { toast('Could not load thread: ' + e.message); });
+  }
+
+  function openThread(msg) {
+    if (!msg || !state.activeChannelId) return;
+    thread.rootId = msg.id;
+    thread.root = msg;
+    thread.replies = [];
+    var nameEl = $('threadName');
+    if (nameEl) nameEl.textContent = 'Thread · ' + displayName(msg.author_id);
+    var paneEl = $('messagesPane');
+    if (paneEl) paneEl.classList.add('thread-open');
+    showSidePane('thread');
+    renderThread();
+    loadThreadReplies();
+    setTimeout(function () { if ($('threadInput')) $('threadInput').focus(); }, 120);
+  }
+
+  function closeThread() {
+    thread.rootId = null;
+    thread.root = null;
+    thread.replies = [];
+    var pane = $('sidePane');
+    if (pane && pane.classList.contains('show-thread')) showSidePane(null);
+    var paneEl = $('messagesPane');
+    if (paneEl) paneEl.classList.remove('thread-open');
+  }
+
+  function sendThreadReply() {
+    var input = $('threadInput');
+    if (!input || !thread.rootId || !state.activeChannelId) return;
+    var text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    API.createMessage(state.workspace.id, state.activeChannelId, { body: text, parent_id: thread.rootId })
+      .then(function () { loadThreadReplies(); loadMessages(state.activeChannelId); })
+      .catch(function (e) { toast('Reply failed: ' + e.message); input.value = text; });
+  }
+
+  function wireThread() {
+    var closeBtn = $('threadCloseBtn');
+    if (closeBtn) closeBtn.addEventListener('click', closeThread);
+    var sendBtn = $('threadSendBtn');
+    if (sendBtn) sendBtn.addEventListener('click', sendThreadReply);
+    var input = $('threadInput');
+    if (input) {
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendThreadReply();
+        } else if (e.key === 'Escape') {
+          closeThread();
+        }
+      });
+    }
   }
 
   function loadMessages(conversationId) {
@@ -2931,8 +3283,10 @@
     renderChannelList();
     connectWebSocket(channelId);
     loadMessages(channelId);
+    loadHandoffs(channelId);
     loadPinned(channelId);
     loadTasks();
+    loadSchedules();
     loadFiles();
     loadBrain();
   }
@@ -2945,6 +3299,7 @@
     setChannelHeader(name || 'Direct message');
     connectWebSocket(convId);
     loadMessages(convId);
+    loadHandoffs(convId);
     loadPinned(convId);
     loadTasks();
   }
@@ -3038,12 +3393,10 @@
         return;
       }
       if (data.type === 'agent_handoff') {
-        // One agent passed the work to another: show it as its own message
-        // in the chat, then the target's run takes over.
+        // One agent passed the work to another: draw the handoff card, then
+        // the target's run takes over in the channel.
         if (!data.conversation_id || !state.activeChannelId || String(data.conversation_id) === String(state.activeChannelId)) {
-          var hFrom = data.from_agent_name || 'An agent';
-          var hTo = data.to_agent_name || 'another agent';
-          toast(hFrom + ' handed this off to ' + hTo);
+          addHandoffCard(data);
           if (data.from_run_id) {
             finishWorkBoard(data.from_run_id, 'succeeded');
             delete state.agentRuns[data.from_run_id];
@@ -3067,6 +3420,9 @@
           });
           if (runStatus === 'failed') toast('Agent run failed — see Activity for details');
         }
+        // The bell is a live count of real runs, so refresh it on every event.
+        if (notifState.open) loadNotifications();
+        else if (runId) setTimeout(function () { loadNotifications(); }, 400);
         return;
       }
       // Message lifecycle events: server sends flat fields (message_id/body/…);
@@ -3110,6 +3466,11 @@
         if (!exists) {
           state.messages.push(msg);
           renderMessages();
+          // Keep the open thread current: a reply to its root (or the root
+          // itself changing) refreshes the panel without reopening it.
+          if (thread.rootId && (String(msg.parent_id) === String(thread.rootId) || String(msg.id) === String(thread.rootId))) {
+            loadThreadReplies();
+          }
           // Agent-delivered files (Excel, PPT, flowchart, wireframe, schema,
           // docs, screenshots…): open them straight away in the right-side
           // board preview so whatever the user asked for is on screen.
@@ -4983,6 +5344,610 @@
     }, true);
   }
 
+  // ---- Meeting digest (agent schedules) ----
+  // A digest is a durable schedule row: an agent reads the calendar window on
+  // an interval and posts meeting notes into a channel. Nothing is shown as
+  // running unless the backend really created the run.
+  var digestState = { schedules: [], loaded: false };
+
+  function digestIntervalLabel(seconds) {
+    var s = Number(seconds) || 3600;
+    if (s >= 604800) return 'every week';
+    if (s >= 86400) return s > 86400 ? 'every ' + Math.round(s / 86400) + ' days' : 'every day';
+    if (s >= 3600) return s > 3600 ? 'every ' + Math.round(s / 3600) + ' hours' : 'every hour';
+    return 'every ' + Math.max(1, Math.round(s / 60)) + ' min';
+  }
+
+  // The backend computes the human text and the next firing; the browser
+  // only shows them, so "every morning at 9" stays correct across DST.
+  function digestScheduleLabel(s) {
+    if (s.schedule_text) return s.schedule_text;
+    return digestIntervalLabel(s.interval_seconds);
+  }
+
+  function digestNextRun(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return ' · next ' + d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function syncDigestMode() {
+    var modeEl = $('digestWhenSelect');
+    var mode = modeEl ? modeEl.value : 'cron';
+    ['digestCronField', 'digestTzField', 'digestWindowField'].forEach(function (id) {
+      var elx = $(id);
+      if (elx) elx.hidden = mode !== 'cron';
+    });
+    var interval = $('digestIntervalField');
+    if (interval) interval.hidden = mode !== 'interval';
+  }
+
+  function fillDigestHours() {
+    var start = $('digestHourStartSelect');
+    var end = $('digestHourEndSelect');
+    if (!start || !end || start.options.length > 1) return;
+    for (var h = 0; h < 24; h++) {
+      var label = (h < 10 ? '0' : '') + h + ':00';
+      var os = document.createElement('option');
+      os.value = String(h);
+      os.textContent = label;
+      start.appendChild(os);
+      var oe = document.createElement('option');
+      oe.value = String(h + 1);
+      oe.textContent = (h + 1 < 10 ? '0' : '') + (h + 1) + ':00';
+      end.appendChild(oe);
+    }
+  }
+
+  function digestWhen(iso) {
+    if (!iso) return 'not run yet';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return 'not run yet';
+    var diff = Math.round((Date.now() - d.getTime()) / 60000);
+    if (diff < 1) return 'just now';
+    if (diff < 60) return diff + ' min ago';
+    if (diff < 1440) return Math.round(diff / 60) + ' h ago';
+    return d.toLocaleDateString();
+  }
+
+  function loadSchedules() {
+    if (!state.workspace) return Promise.resolve();
+    return API.listSchedules(state.workspace.id).then(function (rows) {
+      digestState.schedules = rows || [];
+      digestState.loaded = true;
+      renderDigest();
+      return rows;
+    }).catch(function () {
+      digestState.schedules = [];
+      digestState.loaded = true;
+      renderDigest();
+    });
+  }
+
+  function renderDigest() {
+    var list = $('digestList');
+    if (!list) return;
+    list.innerHTML = '';
+    var rows = digestState.schedules || [];
+    var emptyEl = $('digestEmpty');
+    if (emptyEl) emptyEl.hidden = rows.length > 0 || !digestState.loaded;
+    var canManage = String(membershipRole() || '').toLowerCase() === 'manager';
+    var newBtn = $('newDigestBtn');
+    if (newBtn) newBtn.hidden = !canManage;
+    rows.forEach(function (s) {
+      var agent = state.agents.filter(function (a) { return a.id === s.agent_id; })[0];
+      var ch = state.channels.filter(function (c) { return c.id === s.conversation_id; })[0];
+      var card = el('div', 'digest-card' + (s.is_enabled ? '' : ' is-paused'));
+      var top = el('div', 'digest-card-top');
+      var title = el('div', 'digest-card-title', s.name || 'Meeting notes');
+      top.appendChild(title);
+      var pill = el('span', 'digest-pill', s.is_enabled ? 'Active' : 'Paused');
+      if (!s.is_enabled) pill.classList.add('off');
+      top.appendChild(pill);
+      card.appendChild(top);
+      var meta = el('div', 'digest-card-meta');
+      meta.textContent = (agent ? agent.name : 'Agent') +
+        (ch ? ' posts in #' + ch.name : ' posts no reply') +
+        ' · ' + digestScheduleLabel(s) + digestNextRun(s.next_run_at) +
+        ' · last run ' + digestWhen(s.last_run_at);
+      card.appendChild(meta);
+      var actions = el('div', 'digest-card-actions');
+      if (canManage) {
+        var runBtn = el('button', 'digest-btn', 'Run now');
+        runBtn.type = 'button';
+        runBtn.addEventListener('click', function () {
+          runBtn.disabled = true;
+          API.runScheduleNow(state.workspace.id, s.id).then(function () {
+            toast('Digest started');
+            setTimeout(loadSchedules, 800);
+          }).catch(function (err) {
+            toast('Could not run: ' + err.message);
+            runBtn.disabled = false;
+          });
+        });
+        actions.appendChild(runBtn);
+        var toggleBtn = el('button', 'digest-btn', s.is_enabled ? 'Pause' : 'Resume');
+        toggleBtn.type = 'button';
+        toggleBtn.addEventListener('click', function () {
+          API.updateSchedule(state.workspace.id, s.id, { is_enabled: !s.is_enabled }).then(loadSchedules)
+            .catch(function (err) { toast('Could not update: ' + err.message); });
+        });
+        actions.appendChild(toggleBtn);
+        var delBtn = el('button', 'digest-btn danger', 'Delete');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', function () {
+          API.deleteSchedule(state.workspace.id, s.id).then(loadSchedules)
+            .catch(function (err) { toast('Could not delete: ' + err.message); });
+        });
+        actions.appendChild(delBtn);
+      }
+      card.appendChild(actions);
+      list.appendChild(card);
+    });
+  }
+
+  function fillDigestSelects() {
+    var agentSel = $('digestAgentSelect');
+    if (agentSel) {
+      agentSel.innerHTML = '';
+      (state.agents || []).filter(function (a) { return a.is_active !== false; }).forEach(function (a) {
+        var o = document.createElement('option');
+        o.value = a.id;
+        o.textContent = a.name;
+        agentSel.appendChild(o);
+      });
+    }
+    var chSel = $('digestChannelSelect');
+    if (chSel) {
+      chSel.innerHTML = '';
+      (state.channels || []).forEach(function (c) {
+        var o = document.createElement('option');
+        o.value = c.id;
+        o.textContent = '#' + c.name;
+        chSel.appendChild(o);
+      });
+    }
+  }
+
+  function wireDigest() {
+    var newBtn = $('newDigestBtn');
+    var form = $('digestForm');
+    var cancel = $('digestFormCancel');
+    var whenSel = $('digestWhenSelect');
+    if (whenSel) whenSel.addEventListener('change', syncDigestMode);
+    if (newBtn && form) {
+      newBtn.addEventListener('click', function () {
+        form.hidden = !form.hidden;
+        if (!form.hidden) {
+          fillDigestSelects();
+          fillDigestHours();
+          syncDigestMode();
+          var nameEl = $('digestNameInput');
+          if (nameEl) nameEl.focus();
+        }
+      }, true);
+    }
+    if (cancel && form) cancel.addEventListener('click', function () { form.hidden = true; });
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!state.online) { toast('Not connected to the backend'); return; }
+        var agentSel = $('digestAgentSelect');
+        var chSel = $('digestChannelSelect');
+        var agentId = agentSel ? agentSel.value : '';
+        if (!agentId) { toast('Create an agent first'); return; }
+        var mode = whenSel ? whenSel.value : 'cron';
+        var payload = {
+          agent_id: agentId,
+          conversation_id: chSel && chSel.value ? chSel.value : null,
+          name: ($('digestNameInput') ? $('digestNameInput').value.trim() : '') || 'Meeting notes',
+          kind: 'meeting_notes',
+          prompt: ($('digestPromptInput') ? $('digestPromptInput').value.trim() : ''),
+          window_hours_after: parseInt($('digestWindowSelect') ? $('digestWindowSelect').value : '24', 10),
+        };
+        if (mode === 'cron') {
+          var cron = ($('digestCronInput') ? $('digestCronInput').value.trim() : '');
+          if (!cron) { toast('Enter a cron expression, e.g. 0 9 * * 1-5'); return; }
+          payload.cron_expression = cron;
+          payload.timezone_name = ($('digestTzInput') ? $('digestTzInput').value.trim() : '');
+          var hStart = $('digestHourStartSelect') ? $('digestHourStartSelect').value : '';
+          var hEnd = $('digestHourEndSelect') ? $('digestHourEndSelect').value : '';
+          if (hStart !== '') payload.window_start_hour = parseInt(hStart, 10);
+          if (hEnd !== '') payload.window_end_hour = parseInt(hEnd, 10);
+        } else {
+          payload.cron_expression = '';
+          payload.interval_seconds = parseInt($('digestIntervalSelect') ? $('digestIntervalSelect').value : '86400', 10);
+        }
+        API.createSchedule(state.workspace.id, payload).then(function () {
+          toast('Digest created');
+          form.hidden = true;
+          loadSchedules();
+        }).catch(function (err) { toast('Could not create digest: ' + err.message); });
+      });
+    }
+  }
+
+  // ---- Inbox: read the connected mailbox inside the app ----
+  // The mailbox is whatever Outlook/Gmail account the workspace connected.
+  // No connection is reported honestly; nothing is faked.
+  var inboxState = { folders: [], account: '', mailbox: '', folderId: '', query: '', threads: [], activeId: null, loaded: false };
+
+  function inboxFolderName(id) {
+    var f = (inboxState.folders || []).filter(function (x) { return x.id === id; })[0];
+    return f ? f.name : 'Inbox';
+  }
+
+  function openInbox() {
+    ['channelView', 'agentView', 'brainView', 'calView', 'settingsView'].forEach(function (id) {
+      var elx = $(id);
+      if (elx) elx.hidden = true;
+    });
+    var view = $('inboxView');
+    if (view) view.hidden = false;
+    navPush({ type: 'view', id: 'inboxView' });
+    if (inboxState.loaded) {
+      renderInboxFolders();
+      renderInboxThreads();
+    } else {
+      loadInbox();
+    }
+  }
+
+  function closeInbox() {
+    var view = $('inboxView');
+    if (view) view.hidden = true;
+    var ch = $('channelView');
+    if (ch) ch.hidden = false;
+  }
+
+  function loadInbox() {
+    if (!state.workspace) return Promise.resolve();
+    var list = $('inboxList');
+    if (list) list.innerHTML = '<div class="inbox-note">Loading mail…</div>';
+    return API.mailFolders(state.workspace.id).then(function (res) {
+      inboxState.folders = res.folders || [];
+      inboxState.account = res.account || '';
+      inboxState.mailbox = res.mailbox || '';
+      inboxState.loaded = true;
+      var acc = $('inboxAccount');
+      if (acc) acc.textContent = (inboxState.account || inboxState.mailbox) ? (inboxState.account || inboxState.mailbox) : '';
+      if (!inboxState.folderId && inboxState.folders.length) inboxState.folderId = inboxState.folders[0].id;
+      renderInboxFolders();
+      return loadInboxThreads();
+    }).catch(function (err) {
+      inboxState.loaded = true;
+      renderInboxFolders();
+      var list2 = $('inboxList');
+      if (list2) {
+        list2.innerHTML = '';
+        var note = el('div', 'inbox-note inbox-note-err');
+        note.textContent = err.message || 'Could not load mail';
+        list2.appendChild(note);
+        if (/connect/i.test(err.message || '')) {
+          var link = el('button', 'digest-btn', 'Open Integrations');
+          link.type = 'button';
+          link.addEventListener('click', function () { closeInbox(); openSettings(); });
+          list2.appendChild(link);
+        }
+      }
+    });
+  }
+
+  function loadInboxThreads() {
+    if (!state.workspace) return Promise.resolve();
+    var opts = { limit: 25 };
+    if (inboxState.query) opts.query = inboxState.query;
+    else if (inboxState.folderId) opts.folder_id = inboxState.folderId;
+    return API.mailThreads(state.workspace.id, opts).then(function (res) {
+      inboxState.threads = res.threads || [];
+      renderInboxThreads();
+    }).catch(function (err) {
+      inboxState.threads = [];
+      renderInboxThreads();
+      toast('Could not load messages: ' + err.message);
+    });
+  }
+
+  function renderInboxFolders() {
+    var wrap = $('inboxFolders');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    (inboxState.folders || []).forEach(function (f) {
+      var btn = el('button', 'inbox-folder' + (f.id === inboxState.folderId && !inboxState.query ? ' active' : ''));
+      btn.type = 'button';
+      var name = el('span', 'inbox-folder-name', f.name);
+      btn.appendChild(name);
+      if (f.unread) {
+        var badge = el('span', 'inbox-folder-badge', String(f.unread));
+        btn.appendChild(badge);
+      }
+      btn.addEventListener('click', function () {
+        inboxState.folderId = f.id;
+        inboxState.query = '';
+        var s = $('inboxSearch');
+        if (s) s.value = '';
+        renderInboxFolders();
+        loadInboxThreads();
+      });
+      wrap.appendChild(btn);
+    });
+  }
+
+  function inboxWhen(value) {
+    if (!value) return '';
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return value;
+    var diff = Math.round((Date.now() - d.getTime()) / 60000);
+    if (diff < 1) return 'now';
+    if (diff < 60) return diff + 'm';
+    if (diff < 1440) return Math.round(diff / 60) + 'h';
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+
+  function renderInboxThreads() {
+    var list = $('inboxList');
+    if (!list) return;
+    list.innerHTML = '';
+    var head = $('inboxListHead');
+    if (head) head.textContent = inboxState.query ? 'Results for "' + inboxState.query + '"' : inboxFolderName(inboxState.folderId);
+    if (!inboxState.threads.length) {
+      list.appendChild(el('div', 'inbox-note', 'No messages here.'));
+      return;
+    }
+    inboxState.threads.forEach(function (t) {
+      var row = el('button', 'inbox-row' + (t.unread ? ' unread' : '') + (t.id === inboxState.activeId ? ' active' : ''));
+      row.type = 'button';
+      var top = el('div', 'inbox-row-top');
+      top.appendChild(el('span', 'inbox-row-from', t.from_name || t.from || 'Unknown sender'));
+      top.appendChild(el('span', 'inbox-row-when', inboxWhen(t.received)));
+      row.appendChild(top);
+      row.appendChild(el('div', 'inbox-row-subject', t.subject || '(no subject)'));
+      row.appendChild(el('div', 'inbox-row-preview', t.preview || ''));
+      if (t.count > 1) row.appendChild(el('span', 'inbox-row-count', String(t.count)));
+      row.addEventListener('click', function () { openInboxMessage(t.id); });
+      list.appendChild(row);
+    });
+  }
+
+  function openInboxMessage(id) {
+    if (!id) return;
+    inboxState.activeId = id;
+    renderInboxThreads();
+    var card = $('inboxReaderCard');
+    var empty = $('inboxReaderEmpty');
+    if (card) {
+      card.hidden = false;
+      card.innerHTML = '<div class="inbox-note">Loading message…</div>';
+    }
+    if (empty) empty.hidden = true;
+    API.mailMessage(state.workspace.id, id).then(function (m) {
+      renderInboxMessage(m);
+      if (m.unread) {
+        API.markMailRead(state.workspace.id, id).then(function () {
+          inboxState.folders.forEach(function (f) { if (f.unread > 0) f.unread -= 1; });
+          renderInboxFolders();
+        }).catch(function () {});
+      }
+    }).catch(function (err) {
+      if (card) card.innerHTML = '';
+      if (card) card.appendChild(el('div', 'inbox-note inbox-note-err', err.message || 'Could not load the message'));
+    });
+  }
+
+  function renderInboxMessage(m) {
+    var card = $('inboxReaderCard');
+    if (!card) return;
+    card.innerHTML = '';
+    var head = el('div', 'inbox-read-head');
+    head.appendChild(el('h3', 'inbox-read-subject', m.subject || '(no subject)'));
+    var meta = el('div', 'inbox-read-meta');
+    meta.textContent = (m.from_name ? m.from_name + ' <' + m.from + '>' : m.from || '') +
+      (m.to && m.to.length ? ' · to ' + m.to.join(', ') : '') +
+      (m.received ? ' · ' + m.received : '');
+    head.appendChild(meta);
+    card.appendChild(head);
+
+    var thread = (m.thread || []).filter(function (x) { return x.id && x.id !== m.id; });
+    if (thread.length) {
+      var tWrap = el('div', 'inbox-thread');
+      tWrap.appendChild(el('div', 'inbox-thread-label', 'Also in this thread (' + thread.length + ')'));
+      thread.forEach(function (x) {
+        var item = el('button', 'inbox-thread-item');
+        item.type = 'button';
+        item.appendChild(el('span', 'inbox-thread-from', x.from || ''));
+        item.appendChild(el('span', 'inbox-thread-preview', x.preview || ''));
+        item.addEventListener('click', function () { openInboxMessage(x.id); });
+        tWrap.appendChild(item);
+      });
+      card.appendChild(tWrap);
+    }
+
+    if (m.body_type === 'html') {
+      var frame = document.createElement('iframe');
+      frame.className = 'inbox-body-frame';
+      frame.setAttribute('sandbox', '');
+      frame.setAttribute('title', 'Message body');
+      card.appendChild(frame);
+      frame.srcdoc = m.body_text || '';
+    } else {
+      card.appendChild(el('pre', 'inbox-body-text', m.body_text || '(empty message)'));
+    }
+
+    if (m.web_link) {
+      var link = el('a', 'inbox-open-web', 'Open in mailbox');
+      link.href = m.web_link;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      card.appendChild(link);
+    }
+  }
+
+  function wireInbox() {
+    var btn = $('inboxBtn');
+    if (btn) btn.addEventListener('click', function () { openInbox(); }, true);
+    var close = $('inboxCloseBtn');
+    if (close) close.addEventListener('click', function () { closeInbox(); setTimeout(function () { navGo(-1); }, 0); });
+    var refresh = $('inboxRefreshBtn');
+    if (refresh) refresh.addEventListener('click', function () { loadInbox(); });
+    var search = $('inboxSearch');
+    if (search) {
+      var timer = null;
+      search.addEventListener('input', function () {
+        clearTimeout(timer);
+        timer = setTimeout(function () {
+          inboxState.query = search.value.trim();
+          loadInboxThreads();
+        }, 350);
+      });
+    }
+  }
+
+  // ---------------- command palette (Ctrl/Cmd+K) ----------------
+  // An inline panel at the top of the main panel, not a floating overlay:
+  // it takes the top of the column and pushes nothing else around.
+  var paletteState = { items: [], filtered: [], index: 0, open: false };
+
+  function paletteStaticItems() {
+    return [
+      { group: 'Views', label: 'Channel chat', run: function () { showOnlyView('channelView'); } },
+      { group: 'Views', label: 'Brain', run: function () { if ($('brainBtn')) $('brainBtn').click(); } },
+      { group: 'Views', label: 'Mail inbox', run: function () { openInbox(); } },
+      { group: 'Views', label: 'Calendar', run: function () { $('calendarBtn') && $('calendarBtn').click(); } },
+      { group: 'Views', label: 'Settings and integrations', run: function () { openSettings(); } },
+      { group: 'Views', label: 'Agents', run: function () { openAgentViewLive(); } },
+    ];
+  }
+
+  function paletteItems() {
+    var items = [];
+    state.channels.forEach(function (ch) {
+      items.push({
+        group: 'Channels',
+        label: '#' + (ch.name || 'Unnamed'),
+        hint: 'Channel',
+        run: function () { showOnlyView('channelView'); openChannel(ch.id); },
+      });
+    });
+    (state.conversations || []).filter(function (c) { return c.kind === 'dm'; }).forEach(function (dm) {
+      items.push({
+        group: 'Direct messages',
+        label: dm.name || 'Direct message',
+        hint: 'DM',
+        run: function () { showOnlyView('channelView'); openConversation(dm.id, dm.name); },
+      });
+    });
+    state.agents.forEach(function (agent) {
+      items.push({
+        group: 'Agents',
+        label: agent.name,
+        hint: '@' + (agent.slug || ''),
+        run: function () {
+          showOnlyView('channelView');
+          var input = $('msgInput');
+          if (!input) return;
+          var mention = '@' + (agent.slug || agent.name) + ' ';
+          input.value = input.value ? input.value.replace(/\s*$/, ' ') + mention : mention;
+          input.focus();
+          try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+        },
+      });
+    });
+    return items.concat(paletteStaticItems());
+  }
+
+  function filterPalette(query) {
+    var q = String(query || '').trim().toLowerCase();
+    var items = paletteState.items;
+    if (!q) return items;
+    return items.filter(function (it) {
+      return (it.label + ' ' + it.group + ' ' + (it.hint || '')).toLowerCase().indexOf(q) >= 0;
+    });
+  }
+
+  function renderPalette() {
+    var list = $('paletteList');
+    if (!list) return;
+    list.innerHTML = '';
+    var items = paletteState.filtered;
+    if (!items.length) {
+      list.appendChild(el('div', 'palette-empty', 'Nothing matches.'));
+      return;
+    }
+    var lastGroup = null;
+    items.forEach(function (it, i) {
+      if (it.group !== lastGroup) {
+        lastGroup = it.group;
+        list.appendChild(el('div', 'palette-group', it.group));
+      }
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'palette-row' + (i === paletteState.index ? ' active' : '');
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', i === paletteState.index ? 'true' : 'false');
+      var label = el('span', 'palette-label', it.label);
+      row.appendChild(label);
+      if (it.hint) row.appendChild(el('span', 'palette-hint', it.hint));
+      row.addEventListener('mouseenter', function () { paletteState.index = i; renderPalette(); });
+      row.addEventListener('click', function () { runPaletteItem(i); });
+      list.appendChild(row);
+    });
+    var active = list.querySelector('.palette-row.active');
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+  }
+
+  function runPaletteItem(i) {
+    var it = paletteState.filtered[i];
+    closePalette();
+    if (it) it.run();
+  }
+
+  function openPalette() {
+    var box = $('commandPalette');
+    var input = $('paletteInput');
+    if (!box || !input) return;
+    paletteState.items = paletteItems();
+    paletteState.filtered = paletteState.items;
+    paletteState.index = 0;
+    paletteState.open = true;
+    box.hidden = false;
+    input.value = '';
+    renderPalette();
+    input.focus();
+  }
+
+  function closePalette() {
+    var box = $('commandPalette');
+    if (!box) return;
+    paletteState.open = false;
+    box.hidden = true;
+  }
+
+  function wirePalette() {
+    var input = $('paletteInput');
+    if (!input) return;
+    input.addEventListener('input', function () {
+      paletteState.filtered = filterPalette(input.value);
+      paletteState.index = 0;
+      renderPalette();
+    });
+    input.addEventListener('keydown', function (e) {
+      var n = paletteState.filtered.length;
+      if (e.key === 'ArrowDown') { e.preventDefault(); paletteState.index = n ? (paletteState.index + 1) % n : 0; renderPalette(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); paletteState.index = n ? (paletteState.index - 1 + n) % n : 0; renderPalette(); }
+      else if (e.key === 'Enter') { e.preventDefault(); runPaletteItem(paletteState.index); }
+      else if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+    });
+    document.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        if (paletteState.open) closePalette(); else openPalette();
+      } else if (e.key === 'Escape' && paletteState.open) {
+        closePalette();
+      }
+    });
+  }
+
   function wireFileUpload() {
     var input = $('filesInput');
     var btn = $('filesUploadBtn');
@@ -5353,6 +6318,9 @@
     wireChannelCreate();
     wireAgentCreate();
     wireTaskCreate();
+    wireDigest();
+    wireInbox();
+    wirePalette();
     wireFileUpload();
     wireMembersOpen();
     wirePolicyStore();
@@ -5360,7 +6328,9 @@
     wireCreateMenuLive();
     wireComputerLive();
     wireWorkBoard();
+    wireThread();
     wireProfileMenu();
+    wireNotifications();
 
     setOfflineBanner('Connecting to backend at ' + API.base + ' …');
     API.health().then(function () {
@@ -5416,7 +6386,7 @@
   var navApplying = false;
 
   function currentTopView() {
-    var views = ['agentView', 'brainView', 'calView', 'settingsView'];
+    var views = ['agentView', 'brainView', 'calView', 'settingsView', 'inboxView'];
     for (var i = 0; i < views.length; i++) {
       var elx = $(views[i]);
       if (elx && !elx.hidden) return views[i];
@@ -5456,7 +6426,7 @@
   }
 
   function showOnlyView(viewId) {
-    ['channelView', 'agentView', 'brainView', 'calView', 'settingsView'].forEach(function (id) {
+    ['channelView', 'agentView', 'brainView', 'calView', 'settingsView', 'inboxView'].forEach(function (id) {
       var elx = $(id);
       if (elx) elx.hidden = id !== viewId;
     });
@@ -5720,8 +6690,11 @@
         var name = tab.getAttribute('data-tab');
         var integ = $('settingsIntegrations');
         var acct = $('settingsAccount');
+        var audit = $('settingsAudit');
         if (integ) integ.hidden = name !== 'integrations';
         if (acct) acct.hidden = name !== 'account';
+        if (audit) audit.hidden = name !== 'audit';
+        if (name === 'audit') showAudit();
       });
     });
   }
@@ -5729,6 +6702,182 @@
   function openSettings() {
     navPush({ type: 'view', id: 'settingsView' });
     applyNavEntry({ type: 'view', id: 'settingsView' });
+  }
+
+  // ---------------- audit log (Settings → Audit log) ----------------
+  // Reads the real WorkspaceActivity records every service writes: who did
+  // what, to which target, when. Names resolve from the loaded members and
+  // agents; nothing is invented for unknown actors.
+  var AUDIT_PAGE = 50;
+  var auditState = { entries: [], filter: 'all', offset: 0, hasMore: false, loaded: false };
+
+  var AUDIT_ACTION_LABELS = {
+    'workspace.created': 'Created the workspace',
+    'workspace.updated': 'Updated workspace settings',
+    'workspace.deleted': 'Deleted the workspace',
+    'member.added': 'Added a member',
+    'member.role_changed': 'Changed a member role',
+    'member.removed': 'Removed a member',
+    'member.invited': 'Invited someone',
+    'member.invite_link_created': 'Created an invite link',
+    'member.invitation_revoked': 'Revoked an invitation',
+    'member.invitation_accepted': 'Accepted an invitation',
+    'agent.created': 'Created an agent',
+    'agent.updated': 'Updated an agent',
+    'agent.deleted': 'Deleted an agent',
+    'agent.linked': 'Linked an agent to a channel',
+    'agent.invoked': 'Ran an agent',
+    'agent.tool': 'An agent used a tool',
+    'agent_computer.started': 'Started an agent computer',
+    'agent_computer.stopped': 'Stopped an agent computer',
+    'delegation.started': 'Delegated work to an agent',
+    'swarm.created': 'Started a team run',
+    'channel.created': 'Created a channel',
+    'channel.updated': 'Updated a channel',
+    'channel.archived': 'Archived a channel',
+    'channel.joined': 'Joined a channel',
+    'channel.left': 'Left a channel',
+    'conversation.members_added': 'Added people to a chat',
+    'conversation.member_removed': 'Removed someone from a chat',
+    'dm.created': 'Started a direct message',
+    'group_dm.created': 'Started a group message',
+    'message.created': 'Posted a message',
+    'project.created': 'Created a project',
+    'project.updated': 'Updated a project',
+    'project.deleted': 'Deleted a project',
+    'task.created': 'Created a task',
+    'task.deleted': 'Deleted a task',
+    'label.created': 'Created a label',
+    'label.updated': 'Updated a label',
+    'label.deleted': 'Deleted a label',
+    'document.uploaded': 'Uploaded a document',
+    'document.deleted': 'Deleted a document',
+    'automation.created': 'Created an automation',
+    'automation.deleted': 'Deleted an automation',
+  };
+
+  function auditLabel(action) {
+    if (AUDIT_ACTION_LABELS[action]) return AUDIT_ACTION_LABELS[action];
+    // Unknown action: show it readably rather than guessing a meaning.
+    var parts = String(action || '').split('.');
+    var verb = (parts.length > 1 ? parts.slice(1).join(' ') : parts[0] || 'activity').replace(/_/g, ' ');
+    return verb.charAt(0).toUpperCase() + verb.slice(1);
+  }
+
+  function auditActor(entry) {
+    var id = entry.actor_id;
+    if (state.agentBySystemUser[id]) return state.agentBySystemUser[id].name;
+    return state.membersById[id] || 'Someone';
+  }
+
+  function auditCategory(action) {
+    var prefix = String(action || '').split('.')[0];
+    if (prefix.indexOf('agent') === 0 || prefix === 'swarm' || prefix === 'delegation') return 'agents';
+    if (prefix === 'member') return 'members';
+    if (prefix === 'channel' || prefix === 'conversation' || prefix === 'dm' || prefix === 'group_dm' || prefix === 'message') return 'channels';
+    if (prefix === 'workspace') return 'workspace';
+    return 'other';
+  }
+
+  function auditWhen(iso) {
+    if (!iso) return '—';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '—';
+    var now = Date.now();
+    var diff = Math.max(0, now - d.getTime()) / 1000;
+    if (diff < 60) return 'just now';
+    if (diff < 3600) return Math.floor(diff / 60) + ' min ago';
+    if (diff < 86400) return Math.floor(diff / 3600) + ' h ago';
+    if (diff < 7 * 86400) return Math.floor(diff / 86400) + ' d ago';
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function auditTarget(entry) {
+    if (!entry.target_type) return '';
+    var short = String(entry.target_id || '').slice(0, 8);
+    return entry.target_type + (short ? ' · ' + short : '');
+  }
+
+  function renderAudit() {
+    var list = $('auditList');
+    if (!list) return;
+    list.innerHTML = '';
+    var entries = auditState.entries.filter(function (e) {
+      return auditState.filter === 'all' || auditCategory(e.action) === auditState.filter;
+    });
+    if (!entries.length) {
+      var empty = !auditState.loaded
+        ? 'Loading activity…'
+        : (auditState.filter === 'all'
+            ? 'No activity recorded yet.'
+            : 'No ' + auditState.filter + ' activity in the loaded window.');
+      list.appendChild(el('div', 'settings-loading', empty));
+    }
+    entries.forEach(function (entry) {
+      var row = document.createElement('div');
+      row.className = 'audit-row';
+      row.dataset.auditId = entry.id;
+      var who = el('span', 'audit-who', auditActor(entry));
+      var what = el('span', 'audit-what', auditLabel(entry.action));
+      var target = el('span', 'audit-target', auditTarget(entry));
+      var when = el('span', 'audit-when', auditWhen(entry.created_at));
+      when.title = entry.created_at ? new Date(entry.created_at).toLocaleString() : '';
+      row.appendChild(who); row.appendChild(what); row.appendChild(target); row.appendChild(when);
+      list.appendChild(row);
+    });
+    var more = $('auditMoreBtn');
+    if (more) more.hidden = !auditState.hasMore;
+  }
+
+  function loadAudit(reset) {
+    if (!state.workspace) return Promise.resolve();
+    if (reset) {
+      auditState.entries = [];
+      auditState.offset = 0;
+      auditState.loaded = false;
+    }
+    var list = $('auditList');
+    if (list && !auditState.loaded) list.innerHTML = '<div class="settings-loading">Loading activity…</div>';
+    return API.listActivity(state.workspace.id, AUDIT_PAGE + auditState.offset).then(function (all) {
+      all = all || [];
+      // The endpoint returns everything up to limit; keep only the page at
+      // offset and append it, so "Load more" grows the list instead of
+      // replacing it.
+      var page = all.slice(auditState.offset, auditState.offset + AUDIT_PAGE);
+      auditState.entries = auditState.entries.concat(page);
+      auditState.hasMore = page.length === AUDIT_PAGE;
+      auditState.loaded = true;
+      renderAudit();
+    }).catch(function (err) {
+      auditState.loaded = true;
+      if (list) list.innerHTML = '';
+      list.appendChild(el('div', 'settings-loading', 'Could not load activity: ' + err.message));
+    });
+  }
+
+  function wireAudit() {
+    var filters = $('auditFilters');
+    if (filters && !filters.dataset.wired) {
+      filters.dataset.wired = '1';
+      filters.addEventListener('click', function (e) {
+        var b = e.target.closest('.settings-filter');
+        if (!b) return;
+        filters.querySelectorAll('.settings-filter').forEach(function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+        auditState.filter = b.getAttribute('data-filter') || 'all';
+        renderAudit();
+      });
+    }
+    var refresh = $('auditRefreshBtn');
+    if (refresh) refresh.addEventListener('click', function () { loadAudit(true); });
+    var more = $('auditMoreBtn');
+    if (more) more.addEventListener('click', function () { auditState.offset += AUDIT_PAGE; loadAudit(false); });
+  }
+
+  function showAudit() {
+    wireAudit();
+    if (!auditState.loaded) loadAudit(true);
+    else renderAudit();
   }
 
   // Integration rows: the catalogue comes from the backend registry, the
@@ -5843,6 +6992,239 @@
       btn.textContent = 'Connect';
       toast('Could not start connecting: ' + e.message);
     });
+  }
+
+  // ---------------- notifications ----------------
+  // The bell lists what actually happened in the workspace: agent runs that
+  // are running or just finished/failed, and approvals waiting for a Manager.
+  // Nothing is invented - every row is a real run or approval from the API.
+  var notifState = { runs: [], approvals: [], loaded: false, open: false };
+
+  var NOTIF_SEEN_KEY = 'aa.notifSeenAt';
+  function notifSeenAt() {
+    try { return localStorage.getItem(NOTIF_SEEN_KEY) || ''; } catch (e) { return ''; }
+  }
+
+  // A row is unread when it happened after the last "mark all read".
+  function notifIsUnread(at) {
+    var seen = notifSeenAt();
+    return !!at && (!seen || String(at) > seen);
+  }
+
+  // A deadline reads as "in 20 min" / "2 h ago", not as a past "ago".
+  function notifWhen(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '—';
+    var diff = d.getTime() - Date.now();
+    var abs = Math.abs(diff) / 1000;
+    var text = abs < 60 ? 'just now'
+      : abs < 3600 ? Math.max(1, Math.round(abs / 60)) + ' min'
+      : abs < 86400 ? Math.round(abs / 3600) + ' h'
+      : Math.round(abs / 86400) + ' d';
+    if (text === 'just now') return text;
+    return diff >= 0 ? 'in ' + text : text + ' ago';
+  }
+
+  function notifAgentName(id) {    var a = agentById(id);
+    return a ? a.name : 'An agent';
+  }
+
+  function notifRunRow(run) {
+    var status = String(run.status || '').toLowerCase();
+    var running = status === 'running' || status === 'queued' || status === 'pending';
+    var failed = status === 'failed' || status === 'cancelled';
+    var prompt = cleanTaskText(swarmGoalText(run.prompt || '')).slice(0, 140);
+    var line = running
+      ? notifAgentName(run.agent_id) + ' is working on ' + (prompt ? '“' + prompt + '”' : 'a task')
+      : failed
+        ? notifAgentName(run.agent_id) + (status === 'cancelled' ? ' stopped' : ' failed') + ' on ' + (prompt ? '“' + prompt + '”' : 'a task')
+        : notifAgentName(run.agent_id) + ' finished ' + (prompt ? '“' + prompt + '”' : 'a task');
+    return {
+      kind: running ? 'running' : failed ? 'failed' : 'done',
+      at: run.finished_at || run.started_at || run.created_at || '',
+      title: line,
+      meta: (run.model ? run.model + ' · ' : '') + auditWhen(run.finished_at || run.started_at || run.created_at),
+      unread: notifIsUnread(run.finished_at || run.started_at || run.created_at),
+      error: failed && run.error ? String(run.error).slice(0, 160) : '',
+      onClick: function () {
+        closeNotifPanel();
+        if (run.conversation_id) openChannel(run.conversation_id);
+      },
+    };
+  }
+
+  function notifApprovalRow(a) {
+    return {
+      kind: 'approval',
+      at: a.created_at || '',
+      title: 'Approval needed: ' + (a.summary || 'A risky step is waiting for your decision.'),
+      meta: 'Waiting since ' + auditWhen(a.created_at) + (a.expires_at ? ' · expires ' + notifWhen(a.expires_at) : ''),
+      unread: notifIsUnread(a.created_at),
+      approvalId: a.id,
+      executionId: a.execution_id,
+    };
+  }
+
+  function loadNotifications() {
+    if (!state.workspace) return Promise.resolve();
+    var ws = state.workspace.id;
+    return Promise.all([
+      API.listAgentRuns(ws, { limit: 15 }).then(function (res) { return (res && res.items) || res || []; }).catch(function () { return []; }),
+      API.listApprovals(ws, { status: 'pending', limit: 20 }).catch(function () { return []; }),
+    ]).then(function (res) {
+      notifState.runs = res[0] || [];
+      notifState.approvals = res[1] || [];
+      notifState.loaded = true;
+      renderNotifications();
+    });
+  }
+
+  function notifCount() {
+    var approvals = notifState.approvals.length;
+    var runs = notifState.runs.filter(function (r) {
+      var s = String(r.status || '').toLowerCase();
+      var at = r.finished_at || r.started_at || r.created_at;
+      return (s === 'running' || s === 'failed') && notifIsUnread(at);
+    }).length;
+    return approvals + runs;
+  }
+
+  function renderNotifications() {
+    var badge = $('notifBadge');
+    var n = notifCount();
+    if (badge) {
+      badge.textContent = n > 9 ? '9+' : String(n);
+      badge.hidden = n === 0;
+    }
+    var list = $('notifList');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!notifState.loaded) {
+      list.appendChild(el('div', 'notif-empty', 'Loading…'));
+      return;
+    }
+    if (notifState.approvals.length) {
+      list.appendChild(el('div', 'notif-group-label', 'Waiting for your approval'));
+      notifState.approvals.forEach(function (a) { list.appendChild(notifItem(notifApprovalRow(a))); });
+    }
+    // Newest real activity first; running rows keep their place by start time.
+    var runs = notifState.runs.slice().sort(function (a, b) {
+      var ta = a.finished_at || a.started_at || a.created_at || '';
+      var tb = b.finished_at || b.started_at || b.created_at || '';
+      return String(tb) < String(ta) ? -1 : 1;
+    });
+    if (runs.length) {
+      list.appendChild(el('div', 'notif-group-label', 'Agent activity'));
+      runs.forEach(function (r) { list.appendChild(notifItem(notifRunRow(r))); });
+    }
+    if (!notifState.approvals.length && !runs.length) {
+      list.appendChild(el('div', 'notif-empty', 'No notifications yet. Agent runs and approvals will show up here.'));
+    }
+  }
+
+  function notifItem(row) {
+    var item = el('div', 'notif-item ' + row.kind + (row.unread ? '' : ' read'));
+    item.appendChild(el('span', 'notif-dot'));
+    var body = el('div', 'notif-body');
+    var line = el('div', 'notif-line');
+    line.textContent = row.title;
+    body.appendChild(line);
+    if (row.meta) body.appendChild(el('div', 'notif-meta', row.meta));
+    if (row.error) body.appendChild(el('div', 'notif-meta', row.error));
+    if (row.approvalId) {
+      // A Manager decides here; the backend re-checks the role, so a
+      // Member's click is refused with a clear toast instead of hidden UI.
+      var actions = el('div', 'notif-actions');
+      var approve = el('button', 'notif-decide approve', 'Approve');
+      var deny = el('button', 'notif-decide', 'Deny');
+      approve.type = 'button';
+      deny.type = 'button';
+      [approve, deny].forEach(function (b) { b.disabled = true; });
+      if (membershipRole() === 'manager' || membershipRole() === 'owner') {
+        approve.disabled = false;
+        deny.disabled = false;
+      }
+      function decide(ok, btn) {
+        approve.disabled = true;
+        deny.disabled = true;
+        btn.textContent = '…';
+        API.decideApproval(state.workspace.id, row.executionId, ok).then(function () {
+          toast(ok ? 'Approved' : 'Denied');
+          loadNotifications();
+        }).catch(function (e) {
+          toast(e.message || 'Could not decide');
+          approve.disabled = false;
+          deny.disabled = false;
+          approve.textContent = 'Approve';
+          deny.textContent = 'Deny';
+        });
+      }
+      approve.addEventListener('click', function () { decide(true, approve); });
+      deny.addEventListener('click', function () { decide(false, deny); });
+      actions.appendChild(approve);
+      actions.appendChild(deny);
+      body.appendChild(actions);
+    } else if (row.onClick) {
+      var cta = el('div', 'notif-cta', 'Open channel →');
+      body.appendChild(cta);
+      item.style.cursor = 'pointer';
+      item.addEventListener('click', row.onClick);
+    }
+    item.appendChild(body);
+    return item;
+  }
+
+  function positionNotifPanel() {
+    var panel = $('notifPanel');
+    var btn = $('notifBtn');
+    if (!panel || !btn) return;
+    var r = btn.getBoundingClientRect();
+    var w = Math.min(348, window.innerWidth - 24);
+    panel.style.width = w + 'px';
+    panel.style.left = Math.max(12, Math.min(r.right - w, window.innerWidth - w - 12)) + 'px';
+    panel.style.top = (r.bottom + 8) + 'px';
+  }
+
+  function openNotifPanel() {
+    var panel = $('notifPanel');
+    if (!panel) return;
+    positionNotifPanel();
+    panel.hidden = false;
+    notifState.open = true;
+    $('notifBtn').setAttribute('aria-expanded', 'true');
+    loadNotifications();
+  }
+
+  function closeNotifPanel() {
+    var panel = $('notifPanel');
+    if (panel) panel.hidden = true;
+    notifState.open = false;
+    var btn = $('notifBtn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function markAllRead() {
+    try { localStorage.setItem(NOTIF_SEEN_KEY, new Date().toISOString()); } catch (e) {}
+    renderNotifications();
+  }
+
+  function wireNotifications() {
+    var btn = $('notifBtn');
+    var panel = $('notifPanel');
+    if (!btn || !panel) return;
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (panel.hidden) openNotifPanel(); else closeNotifPanel();
+    });
+    panel.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.addEventListener('click', function () { if (!panel.hidden) closeNotifPanel(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !panel.hidden) closeNotifPanel(); });
+    window.addEventListener('resize', function () { if (!panel.hidden) positionNotifPanel(); });
+    var mark = $('notifMarkRead');
+    if (mark) mark.addEventListener('click', markAllRead);
+    // The badge is a real count, so refresh it after the workspace loads and
+    // whenever a run event arrives.
+    if (state.workspace) loadNotifications();
   }
 
 

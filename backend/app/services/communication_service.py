@@ -715,7 +715,9 @@ async def create_message(
             try:
                 from app.services.agent_service import route_human_message
 
-                await route_human_message(db, workspace_id, conversation_id, body_text, user.id)
+                await route_human_message(
+                    db, workspace_id, conversation_id, body_text, user.id, trigger_message_id=message.id
+                )
             except Exception:
                 pass  # routing must never break message creation
 

@@ -25,6 +25,9 @@ from app.schemas.agent import (
     AgentInvoke,
     AgentOut,
     AgentRunOut,
+    AgentScheduleCreate,
+    AgentScheduleOut,
+    AgentScheduleUpdate,
     AgentUpdate,
     ConversationAgentCreate,
     ConversationAgentOut,
@@ -207,6 +210,85 @@ async def cancel_agent_run(
     db: AsyncSession = Depends(get_db),
 ):
     return await svc.cancel_run(db, workspace_id, current_user, run_id)
+
+
+# ---------------- Schedules (meeting notes and other recurring runs) ----------------
+
+
+@router.post(
+    "/workspaces/{workspace_id}/schedules",
+    response_model=AgentScheduleOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_schedule(
+    workspace_id: uuid.UUID,
+    payload: AgentScheduleCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services import schedule_service
+
+    return await schedule_service.create_schedule(db, workspace_id, current_user, payload)
+
+
+@router.get("/workspaces/{workspace_id}/schedules")
+async def list_schedules(
+    workspace_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services import schedule_service
+
+    rows = await schedule_service.list_schedules(db, workspace_id, current_user)
+    return [
+        AgentScheduleOut.model_validate(r).model_copy(
+            update={"schedule_text": schedule_service.describe(r), "next_run_at": schedule_service.next_run_at(r)}
+        )
+        for r in rows
+    ]
+
+
+@router.patch("/workspaces/{workspace_id}/schedules/{schedule_id}", response_model=AgentScheduleOut)
+async def update_schedule(
+    workspace_id: uuid.UUID,
+    schedule_id: uuid.UUID,
+    payload: AgentScheduleUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services import schedule_service
+
+    return await schedule_service.update_schedule(db, workspace_id, current_user, schedule_id, payload)
+
+
+@router.delete("/workspaces/{workspace_id}/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_schedule(
+    workspace_id: uuid.UUID,
+    schedule_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services import schedule_service
+
+    await schedule_service.delete_schedule(db, workspace_id, current_user, schedule_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/workspaces/{workspace_id}/schedules/{schedule_id}/run", status_code=status.HTTP_202_ACCEPTED)
+async def run_schedule_now(
+    workspace_id: uuid.UUID,
+    schedule_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fire the schedule once now. 409 when nothing could run (no calendar, agent off)."""
+    from app.core.errors import conflict
+    from app.services import schedule_service
+
+    started = await schedule_service.run_schedule_now(db, workspace_id, current_user, schedule_id)
+    if not started:
+        raise conflict("The schedule could not run: check the agent and the calendar connection")
+    return {"started": started}
 
 
 # ---------------- Swarms ----------------

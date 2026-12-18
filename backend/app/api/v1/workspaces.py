@@ -217,5 +217,5 @@ async def list_activity(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Recent workspace activity records (members only)."""
+    """Recent workspace activity records (Manager only)."""
     return await svc.list_activity(db, workspace_id, current_user, limit=limit, offset=offset)

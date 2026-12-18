@@ -329,3 +329,213 @@ async def send_draft(db: AsyncSession, workspace_id: uuid.UUID, draft_id: str) -
     await _graph(db, workspace_id, "POST", f"/me/messages/{draft_id}/send")
     # Graph returns 202 with no body on a successful send.
     return {"status": "sent", "draft_id": draft_id}
+
+
+# ---------------- Inbox (the in-app mail view) ----------------
+# These power the Inbox page: the mailbox's folders, the messages in one
+# folder, one full message, and the thread it belongs to. They read the
+# same connected mailbox as the agent tools and never expose credentials.
+
+
+def _folder_of(msg: dict) -> str:
+    parent = msg.get("parentFolderId") or ""
+    if msg.get("isDraft"):
+        return "drafts"
+    if msg.get("isJunk"):
+        return "junk"
+    if msg.get("isArchive"):
+        return "archive"
+    # Graph folder ids are opaque; well-known names come back on the folder
+    # endpoint, which inbox() reads. Fall back on the folder id.
+    return parent
+
+
+async def inbox_folders(db: AsyncSession, workspace_id: uuid.UUID) -> dict:
+    """The account's mail folders with unread counts, for the Inbox sidebar."""
+    mailbox = await _mailbox(db, workspace_id)
+    out: list[dict] = []
+    if mailbox == "gmail":
+        labels = await _gmail(db, workspace_id, "GET", "/labels")
+        wanted = {"INBOX": "Inbox", "SENT": "Sent", "DRAFT": "Drafts", "TRASH": "Trash", "SPAM": "Spam"}
+        for label in labels.get("labels") or []:
+            lid = label.get("id") or ""
+            if lid in wanted:
+                out.append({
+                    "id": lid,
+                    "name": wanted[lid],
+                    "unread": int(label.get("messagesUnread") or 0),
+                    "total": int(label.get("messagesTotal") or 0),
+                })
+        order = ["Inbox", "Sent", "Drafts", "Spam", "Trash"]
+        out.sort(key=lambda f: order.index(f["name"]) if f["name"] in order else 99)
+        return {"mailbox": mailbox, "account": "", "folders": out}
+
+    account = await _graph(db, workspace_id, "GET", "/me?$select=mail,userPrincipalName")
+    folders = await _graph(
+        db,
+        workspace_id,
+        "GET",
+        "/me/mailFolders?$top=50&$select=id,displayName,unreadItemCount,totalItemCount",
+    )
+    keep = {"Inbox", "Sent Items", "Drafts", "Junk Email", "Archive", "Deleted Items"}
+    for f in folders.get("value") or []:
+        name = f.get("displayName") or ""
+        if name in keep:
+            out.append({
+                "id": f.get("id") or "",
+                "name": "Trash" if name == "Deleted Items" else ("Spam" if name == "Junk Email" else name.replace(" Items", "")),
+                "unread": int(f.get("unreadItemCount") or 0),
+                "total": int(f.get("totalItemCount") or 0),
+            })
+    return {"mailbox": mailbox, "account": account.get("mail") or account.get("userPrincipalName") or "", "folders": out}
+
+
+async def inbox_threads(
+    db: AsyncSession, workspace_id: uuid.UUID, *, folder_id: str = "", query: str = "", limit: int = 25
+) -> dict:
+    """Messages in one folder (or search hits), newest first, grouped into threads."""
+    limit = max(1, min(int(limit or 25), 50))
+    mailbox = await _mailbox(db, workspace_id)
+
+    if mailbox == "gmail":
+        label = (folder_id or "INBOX").upper()
+        params = [("maxResults", str(limit))]
+        if query.strip():
+            params.append(("q", query.strip()))
+        else:
+            params.append(("labelIds", label))
+        listed = await _gmail(db, workspace_id, "GET", "/messages", params=params)
+        messages: list[dict] = []
+        for ref in (listed.get("messages") or [])[:limit]:
+            msg = await _gmail(
+                db, workspace_id, "GET", f"/messages/{ref['id']}",
+                params=[
+                    ("format", "metadata"),
+                    ("metadataHeaders", "Subject"),
+                    ("metadataHeaders", "From"),
+                    ("metadataHeaders", "To"),
+                    ("metadataHeaders", "Date"),
+                ],
+            )
+            row = _gmail_summary(msg)
+            row["thread_id"] = msg.get("threadId") or ref.get("threadId") or ""
+            row["to"] = _header(msg.get("payload") or {}, "To")
+            messages.append(row)
+    else:
+        select_fields = "id,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,webLink,conversationId,parentFolderId,isDraft"
+        if query.strip():
+            encoded = urllib.parse.quote(f'"{query.strip()}"', safe="")
+            path = f"/me/messages?$search={encoded}&$top={limit}&$select={select_fields}"
+        else:
+            base = f"/me/mailFolders/{folder_id}/messages" if folder_id else "/me/messages"
+            path = f"{base}?$top={limit}&$select={select_fields}&$orderby=receivedDateTime desc"
+        data = await _graph(db, workspace_id, "GET", path)
+        messages = []
+        for m in data.get("value") or []:
+            row = _summarize_message(m)
+            row["thread_id"] = m.get("conversationId") or ""
+            row["to"] = ", ".join(
+                r.get("emailAddress", {}).get("address", "") for r in m.get("toRecipients") or []
+            )
+            messages.append(row)
+
+    threads: list[dict] = []
+    by_thread: dict[str, dict] = {}
+    for m in messages:
+        key = m.get("thread_id") or m.get("id") or ""
+        if key in by_thread:
+            t = by_thread[key]
+            t["count"] += 1
+            t["unread"] = t["unread"] or m["unread"]
+            continue
+        t = {
+            "thread_id": key,
+            "id": m.get("id"),
+            "subject": m.get("subject"),
+            "from": m.get("from"),
+            "from_name": m.get("from_name"),
+            "to": m.get("to"),
+            "received": m.get("received"),
+            "unread": m.get("unread"),
+            "preview": m.get("preview"),
+            "web_link": m.get("web_link"),
+            "count": 1,
+        }
+        by_thread[key] = t
+        threads.append(t)
+    return {"mailbox": mailbox, "threads": threads, "count": len(threads)}
+
+
+async def inbox_message(db: AsyncSession, workspace_id: uuid.UUID, message_id: str) -> dict:
+    """One full message plus the rest of its thread (oldest first)."""
+    mailbox = await _mailbox(db, workspace_id)
+    if mailbox == "gmail":
+        msg = await _gmail(db, workspace_id, "GET", f"/messages/{message_id}", params={"format": "full"})
+        payload = msg.get("payload") or {}
+        body_text, body_type = _gmail_body(payload)
+        summary = _gmail_summary(msg)
+        summary.update({
+            "to": [a.strip() for a in _header(payload, "To").split(",") if a.strip()],
+            "cc": [a.strip() for a in _header(payload, "Cc").split(",") if a.strip()],
+            "body_text": body_text,
+            "body_type": body_type,
+            "thread_id": msg.get("threadId") or "",
+        })
+        thread_msgs: list[dict] = []
+        if summary["thread_id"]:
+            thread = await _gmail(db, workspace_id, "GET", f"/threads/{summary['thread_id']}")
+            thread_msgs = [
+                {"id": m.get("id"), "from": _header(m.get("payload") or {}, "From"),
+                 "received": _header(m.get("payload") or {}, "Date"),
+                 "preview": m.get("snippet") or ""}
+                for m in thread.get("messages") or []
+            ]
+        summary["thread"] = thread_msgs
+        return summary
+
+    msg = await _graph(
+        db,
+        workspace_id,
+        "GET",
+        f"/me/messages/{message_id}?$select=id,subject,from,toRecipients,ccRecipients,"
+        "receivedDateTime,isRead,body,webLink,conversationId",
+    )
+    body = msg.get("body") or {}
+    summary = _summarize_message(msg)
+    summary.update({
+        "to": [r.get("emailAddress", {}).get("address", "") for r in msg.get("toRecipients") or []],
+        "cc": [r.get("emailAddress", {}).get("address", "") for r in msg.get("ccRecipients") or []],
+        "body_text": (body.get("content") or "")[:6000],
+        "body_type": body.get("contentType") or "text",
+        "thread_id": msg.get("conversationId") or "",
+    })
+    thread_msgs = []
+    if summary["thread_id"]:
+        encoded = urllib.parse.quote(f'"{summary["thread_id"]}"', safe="")
+        siblings = await _graph(
+            db,
+            workspace_id,
+            "GET",
+            f"/me/messages?$search={encoded}&$top=25"
+            "&$select=id,subject,from,receivedDateTime,isRead,bodyPreview",
+        )
+        thread_msgs = [
+            {"id": m.get("id"), "from": ((m.get("from") or {}).get("emailAddress") or {}).get("address", ""),
+             "received": m.get("receivedDateTime") or "", "preview": m.get("bodyPreview") or ""}
+            for m in siblings.get("value") or []
+            if (m.get("conversationId") or summary["thread_id"]) == summary["thread_id"]
+        ]
+        thread_msgs.sort(key=lambda m: m["received"])
+    summary["thread"] = thread_msgs
+    return summary
+
+
+async def mark_read(db: AsyncSession, workspace_id: uuid.UUID, message_id: str) -> dict:
+    """Mark a message read (opening it in the inbox is a real read)."""
+    mailbox = await _mailbox(db, workspace_id)
+    if mailbox == "gmail":
+        await _gmail(db, workspace_id, "POST", f"/messages/{message_id}/modify",
+                     json_body={"removeLabelIds": ["UNREAD"]})
+        return {"status": "read", "id": message_id}
+    await _graph(db, workspace_id, "PATCH", f"/me/messages/{message_id}", json_body={"isRead": True})
+    return {"status": "read", "id": message_id}

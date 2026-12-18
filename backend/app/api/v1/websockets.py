@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.errors import unauthorized
 from app.database.session import get_db
-from app.security.identity import get_or_create_internal_user
+from app.security.identity import get_or_create_internal_user, _get_user_for_subject
 from app.security.permissions import get_membership
 from app.security.token import decode_and_validate_token
 from app.websockets import presence
@@ -53,9 +53,10 @@ async def _authenticate_websocket(websocket: WebSocket, db: AsyncSession):
     external_id = payload.get("sub")
     if not external_id:
         raise unauthorized("Token has no subject (sub) claim")
-    return await get_or_create_internal_user(
-        db, str(external_id), payload.get("email"), payload.get("name", "")
-    )
+    # Same resolution as REST: a subject may be an external id or an internal
+    # user UUID (tokens this app mints), so the socket must not treat them
+    # differently or a valid REST user is rejected here.
+    return await _get_user_for_subject(db, str(external_id), payload.get("email"), payload.get("name", ""))
 
 
 @router.websocket("/workspaces/{workspace_id}/ws")

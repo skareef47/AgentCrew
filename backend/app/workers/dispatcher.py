@@ -100,11 +100,42 @@ async def run_scheduled_routines(ctx) -> None:
         await run_due_routines(db)
 
 
+async def run_agent_schedules(ctx) -> None:
+    """ARQ cron entry point for agent_schedules (meeting notes etc.)."""
+    from app.database.session import get_session_factory
+    from app.services.schedule_service import run_due_schedules
+
+    async with get_session_factory()() as db:
+        await run_due_schedules(db)
+
+
+async def run_approval_pushes(ctx) -> None:
+    """ARQ cron entry point: push pending approvals to Managers' phones."""
+    from app.database.session import get_session_factory
+    from app.services.approval_notifier import notify_pending_approvals
+
+    async with get_session_factory()() as db:
+        await notify_pending_approvals(db)
+
+
 class WorkerSettings:
-    functions = [run_agent, run_swarm, run_document, run_automation, run_scheduled_routines]
-    # ARQ cron() objects, not bare functions: poll due routines every minute.
-    # (Bare functions in cron_jobs are silently ignored by ARQ.)
-    cron_jobs = [_arq_cron(run_scheduled_routines, minute=set(range(60)))]
+    functions = [
+        run_agent,
+        run_swarm,
+        run_document,
+        run_automation,
+        run_scheduled_routines,
+        run_agent_schedules,
+        run_approval_pushes,
+    ]
+    # ARQ cron() objects, not bare functions: poll due routines and agent
+    # schedules every minute. (Bare functions in cron_jobs are silently
+    # ignored by ARQ.)
+    cron_jobs = [
+        _arq_cron(run_scheduled_routines, minute=set(range(60))),
+        _arq_cron(run_agent_schedules, minute=set(range(60))),
+        _arq_cron(run_approval_pushes, second={0, 30}),
+    ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_jobs = 10
     job_timeout = 900

@@ -69,6 +69,16 @@ async def test_agent_hands_off_to_another_agent(client, db_engine):
     assert "Outline is ready" in handoff_run["prompt"]
     assert "Writing is their job" in handoff_run["prompt"]
 
+    # The source run keeps the transfer record the handoff card is drawn
+    # from: who took over, why, and the target run.
+    source = by_agent[planner["id"]]
+    assert source["handoff"], source
+    assert source["handoff"]["to_agent_id"] == writer["id"]
+    assert source["handoff"]["to_agent_name"] == "Writer"
+    assert source["handoff"]["reason"] == "Writing is their job"
+    assert source["handoff"]["to_run_id"] == handoff_run["id"]
+    assert "Outline is ready" in source["handoff"]["summary"]
+
     # The target agent's reply is posted in the conversation.
     msgs = await client.get(f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages")
     bodies = [m["body"] for m in msgs.json()]

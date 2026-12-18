@@ -409,6 +409,60 @@ async def test_router_mention_mode(client):
     assert final["result"] == "On it!"
 
 
+async def test_no_unprompted_recap_rule_in_system_prompt(client):
+    ws = await make_workspace(client)
+    agent = await make_agent(client, ws["id"], name="Helper")
+    channel = await make_channel(client, ws["id"])
+    r = await client.post(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/agents",
+        json={"agent_id": agent["id"], "respond_mode": "mention"},
+    )
+    assert r.status_code == 201, r.text
+    fake = FakeLLMClient([result("Hi!")])
+    set_fake_llm_client(fake)
+    await client.post(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages",
+        json={"body": "@helper hii"},
+    )
+    runs = (await client.get(f"/api/v1/workspaces/{ws['id']}/agent-runs")).json()
+    assert len(runs) == 1
+    await wait_for(client, f"/api/v1/workspaces/{ws['id']}/agent-runs/{runs[0]['id']}", lambda b: b["status"] == "succeeded")
+    system = fake.requests[0]["messages"][0]
+    assert system.role == "system"
+    assert "NO UNPROMPTED RECAP" in system.content
+    assert "unless the user explicitly asks" in system.content
+
+
+async def test_agent_reply_to_thread_message_stays_in_thread(client):
+    ws = await make_workspace(client)
+    agent = await make_agent(client, ws["id"], name="Helper")
+    channel = await make_channel(client, ws["id"])
+    base = f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}"
+    r = await client.post(
+        f"{base}/agents", json={"agent_id": agent["id"], "respond_mode": "mention"}
+    )
+    assert r.status_code == 201, r.text
+    fake = FakeLLMClient([result("Thread answer")])
+    set_fake_llm_client(fake)
+
+    root = (await client.post(f"{base}/messages", json={"body": "topic"})).json()
+    reply = (
+        await client.post(f"{base}/messages", json={"body": "@helper dig in", "parent_id": root["id"]})
+    ).json()
+    assert reply["parent_id"] == root["id"]
+
+    runs = (await client.get(f"/api/v1/workspaces/{ws['id']}/agent-runs")).json()
+    assert len(runs) == 1
+    await wait_for(client, f"/api/v1/workspaces/{ws['id']}/agent-runs/{runs[0]['id']}", lambda b: b["status"] == "succeeded")
+
+    # The agent's answer is a reply in the same thread, not a new channel message.
+    thread = (await client.get(f"{base}/messages/{root['id']}/thread")).json()
+    bodies = [m["body"] for m in thread]
+    assert "Thread answer" in bodies
+    top = (await client.get(f"{base}/messages")).json()
+    assert [m["body"] for m in top] == ["topic"]
+
+
 async def test_router_always_mode_and_manual_mode(client, db_engine):
     ws = await make_workspace(client)
     always_agent = await make_agent(client, ws["id"], name="Helper")

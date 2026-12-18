@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.agents.tools import ALL_TOOL_NAMES
 from app.agents.tools import validate_tool_names as _validate_tool_names
@@ -144,6 +144,7 @@ class AgentRunOut(BaseModel):
     output_tokens: int | None
     latency_ms: int | None
     tools_used: list
+    handoff: dict | None = None
     post_reply: bool
     created_by_id: uuid.UUID
     started_at: datetime | None
@@ -217,3 +218,129 @@ class SwarmRunOut(BaseModel):
     updated_at: datetime
     tasks: list[AgentTaskOut] = []
     tasks: list[AgentTaskOut] = Field(default_factory=list)
+
+
+class AgentScheduleCreate(BaseModel):
+    agent_id: uuid.UUID
+    conversation_id: uuid.UUID | None = None
+    name: str = Field(default="", max_length=200)
+    kind: str = Field(default="meeting_notes", max_length=30)
+    prompt: str = Field(default="", max_length=20000)
+    interval_seconds: int = Field(default=3600, ge=60, le=7 * 24 * 3600)
+    # Cron mode (e.g. "0 9 * * 1-5"); when set it replaces the interval.
+    cron_expression: str = Field(default="", max_length=100)
+    timezone_name: str = Field(default="", max_length=60)
+    window_start_hour: int | None = Field(default=None, ge=0, le=23)
+    window_end_hour: int | None = Field(default=None, ge=0, le=24)
+    window_hours_before: int = Field(default=1, ge=0, le=48)
+    window_hours_after: int = Field(default=24, ge=1, le=168)
+    is_enabled: bool = True
+
+    @field_validator("kind")
+    @classmethod
+    def _kind(cls, v: str) -> str:
+        v = (v or "meeting_notes").strip()
+        if v not in ("meeting_notes", "custom"):
+            raise ValueError("kind must be meeting_notes or custom")
+        return v
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return (v or "").strip()
+
+    @field_validator("cron_expression")
+    @classmethod
+    def _cron(cls, v: str) -> str:
+        from app.services.cron_service import CronError, parse_cron
+
+        v = (v or "").strip()
+        if not v:
+            return ""
+        try:
+            return parse_cron(v).expression
+        except CronError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("timezone_name")
+    @classmethod
+    def _tz(cls, v: str) -> str:
+        from app.services.cron_service import ZoneInfo
+
+        v = (v or "").strip()
+        if not v:
+            return ""
+        if ZoneInfo is None:
+            raise ValueError("timezone support is not available on this server")
+        try:
+            ZoneInfo(v)
+        except Exception as exc:
+            raise ValueError(f"unknown timezone '{v}'") from exc
+        return v
+
+    @model_validator(mode="after")
+    def _window(self) -> "AgentScheduleCreate":
+        if (
+            self.window_start_hour is not None
+            and self.window_end_hour is not None
+            and self.window_start_hour >= self.window_end_hour
+        ):
+            raise ValueError("window_start_hour must be before window_end_hour")
+        return self
+
+
+class AgentScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    prompt: str | None = Field(default=None, max_length=20000)
+    interval_seconds: int | None = Field(default=None, ge=60, le=7 * 24 * 3600)
+    cron_expression: str | None = Field(default=None, max_length=100)
+    timezone_name: str | None = Field(default=None, max_length=60)
+    # Explicit null clears an hour window; omit the key to keep it.
+    window_start_hour: int | None = Field(default=None, ge=0, le=23)
+    window_end_hour: int | None = Field(default=None, ge=0, le=24)
+    window_hours_before: int | None = Field(default=None, ge=0, le=48)
+    window_hours_after: int | None = Field(default=None, ge=1, le=168)
+    is_enabled: bool | None = None
+
+    @field_validator("cron_expression")
+    @classmethod
+    def _cron(cls, v: str | None) -> str | None:
+        from app.services.cron_service import CronError, parse_cron
+
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return ""
+        try:
+            return parse_cron(v).expression
+        except CronError as exc:
+            raise ValueError(str(exc)) from exc
+
+
+class AgentScheduleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    agent_id: uuid.UUID
+    conversation_id: uuid.UUID | None
+    name: str
+    kind: str
+    prompt: str
+    interval_seconds: int
+    cron_expression: str
+    timezone_name: str
+    window_start_hour: int | None
+    window_end_hour: int | None
+    window_hours_before: int
+    window_hours_after: int
+    is_enabled: bool
+    last_run_at: datetime | None
+    last_run_id: uuid.UUID | None
+    created_by_id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+    # Computed by the API for display: when it runs and when it fires next.
+    schedule_text: str = ""
+    next_run_at: datetime | None = None

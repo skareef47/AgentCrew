@@ -441,7 +441,12 @@ async def ensure_agent_linked(
 
 
 async def route_human_message(
-    db: AsyncSession, workspace_id: uuid.UUID, conversation_id: uuid.UUID, body: str, actor_id: uuid.UUID
+    db: AsyncSession,
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    body: str,
+    actor_id: uuid.UUID,
+    trigger_message_id: uuid.UUID | None = None,
 ) -> list[AgentRun]:
     """Smart router hook: after a human message, queue runs for agents that
     should respond (mention/always modes). Called from message creation.
@@ -501,6 +506,7 @@ async def route_human_message(
             prompt=body,
             status=AgentRunStatus.QUEUED,
             post_reply=True,
+            trigger_message_id=trigger_message_id,
             created_by_id=actor_id,
         )
         db.add(run)
@@ -514,7 +520,7 @@ async def route_human_message(
 
 
 async def get_run(db: AsyncSession, workspace_id: uuid.UUID, user: User, run_id: uuid.UUID) -> AgentRun:
-    await require_membership(db, workspace_id, user)
+    membership = await require_membership(db, workspace_id, user)
     result = await db.execute(
         select(AgentRun).where(
             AgentRun.id == run_id, AgentRun.workspace_id == workspace_id
@@ -523,6 +529,9 @@ async def get_run(db: AsyncSession, workspace_id: uuid.UUID, user: User, run_id:
     run = result.scalar_one_or_none()
     if run is None:
         raise not_found("Agent run not found in this workspace")
+    # Same read policy as list_runs: a Member may only read their own runs.
+    if membership.role != WorkspaceRole.MANAGER and run.created_by_id != user.id:
+        raise forbidden("Only a Manager can see another member's run")
     return run
 
 
@@ -535,9 +544,15 @@ async def list_runs(
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[AgentRun], int]:
-    await require_membership(db, workspace_id, user)
+    membership = await require_membership(db, workspace_id, user)
     stmt = select(AgentRun).where(AgentRun.workspace_id == workspace_id)
     count_stmt = select(func.count(AgentRun.id)).where(AgentRun.workspace_id == workspace_id)
+    # Read policy: a Member sees only the runs they started; a Manager sees
+    # every run in the workspace. A run's prompt and result can hold data
+    # pasted by whoever started it.
+    if membership.role != WorkspaceRole.MANAGER:
+        stmt = stmt.where(AgentRun.created_by_id == user.id)
+        count_stmt = count_stmt.where(AgentRun.created_by_id == user.id)
     if agent_id is not None:
         stmt = stmt.where(AgentRun.agent_id == agent_id)
         count_stmt = count_stmt.where(AgentRun.agent_id == agent_id)

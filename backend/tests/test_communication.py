@@ -173,6 +173,10 @@ async def test_messages_threads_pins_reactions(client):
     assert thread.status_code == 200
     assert [m["body"] for m in thread.json()] == ["reply!"]
 
+    # The channel listing carries the real reply count for the root message.
+    with_count = await client.get(f"{base}/conversations/{conv}/messages")
+    assert with_count.json()[0]["reply_count"] == 1
+
     listing = await client.get(
         f"{base}/conversations/{conv}/messages",
         headers={},

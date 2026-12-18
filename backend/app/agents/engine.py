@@ -153,12 +153,23 @@ async def _post_reply(
 ) -> Message | None:
     if not run.post_reply or run.conversation_id is None or agent.system_user_id is None or not text.strip():
         return None
+    # A run started from a thread reply answers inside that thread, so the
+    # channel stays short and the answer sits with the question. A top-level
+    # question's answer stays top-level.
+    parent_id = None
+    if run.trigger_message_id is not None:
+        trigger = (
+            await db.execute(select(Message).where(Message.id == run.trigger_message_id))
+        ).scalar_one_or_none()
+        if trigger is not None and trigger.conversation_id == run.conversation_id:
+            parent_id = trigger.parent_id
     message = Message(
         workspace_id=run.workspace_id,
         conversation_id=run.conversation_id,
         author_id=agent.system_user_id,
         body=text,
         mentions=[],
+        parent_id=parent_id,
         attachments=attachments or [],
         # A team's final answer belongs to the team, not to the lead agent
         # whose system user posts it.
@@ -229,9 +240,22 @@ async def _start_handoff_run(
         created_by_id=run.created_by_id,
         prompt="\n\n".join(parts),
     )
+    # The source run keeps the record of the transfer: the UI draws the
+    # handoff card from it, live and after a reload.
     db.add(next_run)
+    await db.flush()  # assigns the new run's id before it is recorded
+    run.handoff = {
+        "to_agent_id": str(target.id),
+        "to_agent_name": target.name,
+        "to_agent_slug": target.slug,
+        "to_agent_color": target.profile_color or "#7c5cff",
+        "reason": str(handoff.get("reason") or ""),
+        "summary": str(handoff.get("summary") or "")[:500],
+        "to_run_id": str(next_run.id),
+        "at": utcnow().isoformat(),
+    }
     await db.commit()
-    await _broadcast_handoff(run, from_agent, target, handoff)
+    await _broadcast_handoff(run, from_agent, target, handoff, next_run)
     from app.workers.dispatcher import enqueue_agent_run
 
     await enqueue_agent_run(next_run.id)
@@ -239,7 +263,11 @@ async def _start_handoff_run(
 
 
 async def _broadcast_handoff(
-    run: AgentRun, from_agent: Agent, target: Agent, handoff: dict
+    run: AgentRun,
+    from_agent: Agent,
+    target: Agent,
+    handoff: dict,
+    next_run: AgentRun | None = None,
 ) -> None:
     if run.conversation_id is None:
         return
@@ -252,6 +280,7 @@ async def _broadcast_handoff(
         "to_agent_id": str(target.id),
         "to_agent_name": target.name,
         "to_agent_color": target.profile_color or "#7c5cff",
+        "to_run_id": str(next_run.id) if next_run is not None else None,
         "reason": handoff.get("reason") or "",
         "summary": (handoff.get("summary") or "")[:500],
         "conversation_id": str(run.conversation_id),
@@ -763,6 +792,14 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
             "you used, never describe the steps or what you could do next. If it worked: "
             "one line with the outcome. If it failed: one line naming what failed."
         )
+    # No unprompted recaps: earlier work is in the history, so answer only
+    # what was asked. A recap or summary is given only when the user asks.
+    system_prompt += (
+        "\n\nNO UNPROMPTED RECAP: answer only what the user asked. Do not restate or "
+        "summarise earlier work, and do not list what was done before, unless the user "
+        "explicitly asks for a recap, summary or status. Keep replies as short as the "
+        "request allows."
+    )
     task_context = await _linked_task_context(db, run.linked_task_id)
     messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
     # Swarm runs already carry what they need in their prompt (the goal, the
