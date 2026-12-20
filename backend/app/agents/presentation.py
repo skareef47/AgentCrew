@@ -87,7 +87,7 @@ _THEME_PROMPT_WORDS = {
     "mono": ("mono", "minimal theme", "minimalist", "black and white", "greyscale", "grayscale", "grey theme", "gray theme"),
 }
 
-SLIDE_TYPES = ("title", "section", "points", "compare", "stats", "steps", "table", "quote")
+SLIDE_TYPES = ("title", "section", "points", "compare", "stats", "steps", "table", "quote", "timeline")
 
 _font = "Calibri"
 
@@ -210,7 +210,6 @@ def normalize_deck(raw: dict, prompt: str = "") -> dict:
             "title": _clip(s.get("title") or s.get("headline") or s.get("heading"), 140),
             "subtitle": _clip(s.get("subtitle") or s.get("description"), 220),
             "kicker": _clip(s.get("kicker") or s.get("eyebrow"), 60),
-            "takeaway": _clip(s.get("takeaway") or s.get("notes") or s.get("speaker_notes"), 600),
             "points": _norm_points(s.get("points") or s.get("cards") or s.get("items")),
             "stats": _norm_stats(s.get("stats") or s.get("metrics") or s.get("numbers")),
             "steps": _norm_steps(s.get("steps") or s.get("phases")),
@@ -230,7 +229,7 @@ def normalize_deck(raw: dict, prompt: str = "") -> dict:
     if slides[0]["type"] != "title":
         slides.insert(0, {
             "type": "title", "title": title, "subtitle": subtitle, "kicker": "",
-            "takeaway": "", "points": [], "stats": [], "steps": [],
+            "points": [], "stats": [], "steps": [],
             "left": {"title": "", "items": []}, "right": {"title": "", "items": []},
             "headers": [], "rows": [], "text": "", "attribution": "",
         })
@@ -358,15 +357,24 @@ def build_pptx(deck: dict) -> bytes:
                 r.font.color.rgb = _rgb(ov.get("color", color or theme["ink"]))
         return tb
 
-    def notes(slide, txt):
-        if txt:
-            slide.notes_slide.notes_text_frame.text = txt
-
     def footer(slide, idx, total, dark=False):
         col = theme["muted"] if dark else theme["muted"]
         text(slide, 0.6, 7.05, 8.0, 0.3, deck["title"][:70], name="footer", size=10.5, color=col)
         text(slide, W - 1.6, 7.05, 1.0, 0.3, f"{idx} / {total}", name="footer_num",
              size=10.5, color=col, align=PP_ALIGN.RIGHT)
+        # Thin progress rule: how far through the deck this slide is.
+        if total > 1:
+            track_w = W - 1.2
+            rect(slide, 0.6, 7.38, track_w, 0.045, theme["card"] if not dark else theme["bg"],
+                 name="progress_track")
+            rect(slide, 0.6, 7.38, track_w * idx / total, 0.045, theme["accent"],
+                 name="progress_fill")
+
+    def corner_deco(slide):
+        """A faint oversized circle bleeding off the corner: gives content
+        slides depth without competing with the text."""
+        rect(slide, W - 2.6, H - 2.6, 4.2, 4.2, theme["card"], name="deco_soft",
+             shape=MSO_SHAPE.OVAL)
 
     def content_head(slide, slide_data, idx):
         text(slide, 0.6, 0.42, 9.0, 0.3, slide_data["kicker"] or THEMES[deck["theme"]]["name"].upper() + "  ·  " + f"{idx:02d}",
@@ -632,7 +640,21 @@ def build_pptx(deck: dict) -> bytes:
                              color=theme["accent"], bold=True, align=PP_ALIGN.RIGHT)
             footer(slide, idx, total)
 
-        notes(slide, sd.get("takeaway", ""))
+        if idx < total:
+            corner_deco(slide)
+
+    # Closing slide: decks read as finished, not cut off mid-thought.
+    if deck["slides"][-1]["type"] not in ("title", "section", "quote"):
+        slide = prs.slides.add_slide(blank)
+        rect(slide, 0, 0, W, H, theme["bg"], name="bg")
+        rect(slide, W - 1.7, -1.7, 3.4, 3.4, theme["accent"], name="deco1", shape=MSO_SHAPE.OVAL)
+        rect(slide, -1.2, H - 1.9, 2.4, 2.4, theme["accent2"], name="deco2", shape=MSO_SHAPE.OVAL)
+        text(slide, 0.9, 2.3, 11.4, 1.6, "Thank you", name="closing_title", size=54,
+             color=theme["on_bg"], bold=True)
+        rect(slide, 0.93, 4.0, 1.5, 0.09, theme["accent2"], name="rule")
+        text(slide, 0.9, 4.3, 10.5, 1.0, deck["subtitle"] or deck["title"], name="closing_sub",
+             size=20, color=theme["on_bg"], spacing=1.15)
+        footer(slide, total, total, dark=True)
 
     cp = prs.core_properties
     cp.title = deck["title"]
@@ -731,13 +753,13 @@ def preview_pptx(data: bytes) -> dict | None:
         entry: dict = {"type": "points", "title": "", "subtitle": "", "kicker": "",
                        "points": [], "stats": [], "steps": [], "left": {"title": "", "items": []},
                        "right": {"title": "", "items": []}, "headers": [], "rows": [],
-                       "text": "", "attribution": "", "notes": ""}
-        try:
-            entry["notes"] = slide.notes_slide.notes_text_frame.text.strip()[:600]
-        except Exception:
-            entry["notes"] = ""
+                       "text": "", "attribution": ""}
 
-        if "section_num" in names:
+        if "closing_title" in names:
+            entry["type"] = "title"
+            entry["title"] = texts.get("closing_title", "")
+            entry["subtitle"] = texts.get("closing_sub", "")
+        elif "section_num" in names:
             entry["type"] = "section"
             entry["title"] = texts.get("title", "")
             entry["subtitle"] = texts.get("subtitle", "")

@@ -1472,3 +1472,21 @@ _HANDLERS.update({
     "browser_screenshot": _browser_screenshot,
     "browser_wait": _browser_wait,
 })
+
+# Codebase tool (agents reading and fixing this project's code). Registered
+# like every other tool, so an agent gets it only by listing "codebase" in its
+# tools. Its schema and sandboxing live in app.agents.codebase.
+from app.agents import codebase as _codebase  # noqa: E402
+
+TOOL_SCHEMAS["codebase"] = _codebase.SCHEMA
+_HANDLERS["codebase"] = _codebase.codebase_tool
+ALL_TOOL_NAMES = sorted(TOOL_SCHEMAS)
+
+# Run-check tool (agents verifying a fix by running an operator-defined check).
+# Registered like every other tool; the command lines live in settings, never
+# in the model's arguments. See app.agents.run_check.
+from app.agents import run_check as _run_check  # noqa: E402
+
+TOOL_SCHEMAS["run_check"] = _run_check.SCHEMA
+_HANDLERS["run_check"] = _run_check.run_check_tool
+ALL_TOOL_NAMES = sorted(TOOL_SCHEMAS)

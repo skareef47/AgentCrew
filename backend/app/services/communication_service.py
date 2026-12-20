@@ -517,7 +517,23 @@ async def get_or_create_dm(
     await require_membership(db, workspace_id, user)
     if other_user_id == user.id:
         raise bad_request("Cannot create a DM with yourself")
-    await _validate_workspace_members(db, workspace_id, [other_user_id])
+    # An agent's system user is not a workspace member (it is the agent that
+    # belongs to the workspace), so allow a DM with either a member or an
+    # active agent of this workspace. Anyone else is refused.
+    if await get_membership(db, workspace_id, other_user_id) is None:
+        from app.models.agent import Agent
+
+        agent = (
+            await db.execute(
+                select(Agent.id).where(
+                    Agent.workspace_id == workspace_id,
+                    Agent.system_user_id == other_user_id,
+                    Agent.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if agent is None:
+            raise bad_request("All members must belong to this workspace")
 
     # Find an existing 1:1 DM between exactly these two users.
     result = await db.execute(
@@ -715,8 +731,34 @@ async def create_message(
             try:
                 from app.services.agent_service import route_human_message
 
+                # A 1:1 DM with an agent is a personal chat: the other
+                # member is the agent, so it answers without being tagged.
+                direct_agent_id = None
+                if conversation.kind == ConversationKind.DM:
+                    from app.models.agent import Agent
+
+                    other_id = (
+                        await db.execute(
+                            select(ConversationMember.user_id).where(
+                                ConversationMember.conversation_id == conversation_id,
+                                ConversationMember.user_id != user.id,
+                            )
+                        )
+                    ).scalars().first()
+                    if other_id is not None:
+                        direct_agent_id = (
+                            await db.execute(
+                                select(Agent.id).where(
+                                    Agent.workspace_id == workspace_id,
+                                    Agent.system_user_id == other_id,
+                                    Agent.deleted_at.is_(None),
+                                    Agent.is_active.is_(True),
+                                )
+                            )
+                        ).scalar_one_or_none()
                 await route_human_message(
-                    db, workspace_id, conversation_id, body_text, user.id, trigger_message_id=message.id
+                    db, workspace_id, conversation_id, body_text, user.id,
+                    trigger_message_id=message.id, direct_agent_id=direct_agent_id,
                 )
             except Exception:
                 pass  # routing must never break message creation

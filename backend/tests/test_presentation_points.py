@@ -44,3 +44,28 @@ def test_points_fit_inside_the_slide():
     for shape in content.shapes:
         if shape.name.startswith("point") and shape.has_text_frame:
             assert shape.top + shape.height <= slide_h, shape.name
+
+
+def test_no_speaker_notes_and_a_closing_slide():
+    import io
+
+    from pptx import Presentation
+
+    deck = normalize_deck(_deck(3))
+    prs = Presentation(io.BytesIO(build_pptx(deck)))
+    slides = list(prs.slides)
+    # The 2 real slides + one closing slide.
+    assert len(slides) == 3
+    for slide in slides:
+        assert not slide.has_notes_slide or not slide.notes_slide.notes_text_frame.text.strip()
+    closing_text = " ".join(s.text_frame.text for s in slides[-1].shapes if s.has_text_frame)
+    assert "Thank you" in closing_text
+
+
+def test_preview_reads_the_closing_slide():
+    deck = normalize_deck(_deck(2))
+    doc = preview_pptx(build_pptx(deck))
+    assert doc is not None
+    assert doc["slides"][-1]["type"] == "title"
+    assert doc["slides"][-1]["title"] == "Thank you"
+    assert all("notes" not in s for s in doc["slides"])

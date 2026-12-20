@@ -672,13 +672,41 @@ async def test_mention_without_link_still_runs(client):
     )
     assert runs[0]["agent_id"] == agent["id"]
 
-    msgs = (await client.get(
+    # The answer is threaded under the tagged message, not posted in the
+    # channel's top level.
+    top = (await client.get(
         f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages"
     )).json()
-    assert any(m["body"] == "Tagged, here!" for m in msgs)
+    assert not any(m["body"] == "Tagged, here!" for m in top)
+    tagged = next(m for m in top if m["body"].startswith("@researcher"))
+    thread = (await client.get(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages/{tagged['id']}/thread"
+    )).json()
+    assert any(m["body"] == "Tagged, here!" for m in thread)
 
     # Auto-linked now, so it appears in the conversation directory.
     links = (await client.get(
         f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/agents"
     )).json()
     assert [str(x["agent_id"]) for x in links] == [agent["id"]]
+
+
+async def test_agent_answer_to_top_level_mention_is_threaded(client):
+    """Tagging an agent in the channel posts its answer in a thread under
+    the tagged message, so the channel stays a list of topics."""
+    ws = await make_workspace(client)
+    agent = await make_agent(client, ws["id"], name="Helper")
+    channel = await make_channel(client, ws["id"])
+    base = f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}"
+    set_fake_llm_client(FakeLLMClient([result("Threaded answer")]))
+
+    root = (await client.post(f"{base}/messages", json={"body": "@helper please look"})).json()
+    runs = (await client.get(f"/api/v1/workspaces/{ws['id']}/agent-runs")).json()
+    await wait_for(client, f"/api/v1/workspaces/{ws['id']}/agent-runs/{runs[0]['id']}", lambda b: b["status"] == "succeeded")
+
+    top = (await client.get(f"{base}/messages")).json()
+    assert [m["body"] for m in top] == ["@helper please look"]
+    thread = (await client.get(f"{base}/messages/{root['id']}/thread")).json()
+    assert [m["body"] for m in thread] == ["Threaded answer"]
+    assert thread[0]["parent_id"] == root["id"]
+    set_fake_llm_client(None)

@@ -447,6 +447,7 @@ async def route_human_message(
     body: str,
     actor_id: uuid.UUID,
     trigger_message_id: uuid.UUID | None = None,
+    direct_agent_id: uuid.UUID | None = None,
 ) -> list[AgentRun]:
     """Smart router hook: after a human message, queue runs for agents that
     should respond (mention/always modes). Called from message creation.
@@ -461,7 +462,40 @@ async def route_human_message(
     one SwarmRun is created where the agents work together in turns on one
     shared artifact (planned steps, each output fed to the next agent, then
     one synthesis reply). Tagging a single agent still runs that agent alone.
+
+    direct_agent_id: set for a 1:1 DM with an agent. You are talking to that
+    agent personally, so no tag is needed: it always answers, and other
+    agents are not woken in a private one-to-one conversation.
     """
+    if direct_agent_id is not None:
+        agent = (
+            await db.execute(
+                select(Agent).where(
+                    Agent.id == direct_agent_id,
+                    Agent.workspace_id == workspace_id,
+                    Agent.deleted_at.is_(None),
+                    Agent.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if agent is None:
+            return []
+        run = AgentRun(
+            workspace_id=workspace_id,
+            agent_id=agent.id,
+            kind="direct",
+            conversation_id=conversation_id,
+            prompt=body,
+            status=AgentRunStatus.QUEUED,
+            post_reply=True,
+            trigger_message_id=trigger_message_id,
+            created_by_id=actor_id,
+        )
+        db.add(run)
+        await db.flush()
+        await db.commit()
+        await enqueue_agent_run(run.id)
+        return [run]
     agents = await route_message(db, workspace_id, conversation_id, body)
     selected_ids = {a.id for a in agents}
     for agent in await find_mentioned_agents(db, workspace_id, body):

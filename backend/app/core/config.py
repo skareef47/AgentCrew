@@ -217,6 +217,34 @@ class Settings(BaseSettings):
     # After this many failed deliveries a notification is no longer retried.
     push_max_attempts: int = 5
 
+    # ---------------- Codebase tool (agents working on this project) ----------------
+    # Root folder agents may read/search/edit with the "codebase" tool. Empty =
+    # the tool reports "not configured" honestly instead of guessing a folder.
+    # Paths are always confined to this root (no '..' escapes, no absolute
+    # paths, no symlink out of it).
+    codebase_root: str = ""
+    # Folders and file types skipped by list/search/read, so an agent never
+    # walks .git, a virtualenv or a dependency tree.
+    codebase_ignore_dirs: str = ".git,.venv,venv,node_modules,__pycache__,.pytest_cache,dist,build,.mypy_cache,.ruff_cache,storage_files"
+    # Max characters returned by one read (the rest is reported as truncated).
+    codebase_max_read_chars: int = 20000
+    # Max files matched by one search call.
+    codebase_max_search_results: int = 50
+
+    # ---------------- Run-check tool (verifying a fix) ----------------
+    # Named checks an agent may run with the "run_check" tool. The agent only
+    # picks a NAME; the command comes from here, defined by the operator, so a
+    # model can never invent a command line. JSON object:
+    #   {"lint": {"command": ["python", "-m", "ruff", "check", "."],
+    #             "cwd": ""}}                 cwd = folder under CODEBASE_ROOT
+    # "command" is a list (preferred) or a string run through the shell.
+    # Empty = the tool reports "not configured" and lists nothing to run.
+    run_check_commands: str = ""
+    # Kill a check after this many seconds (a hanging test must not block a run).
+    run_check_timeout_seconds: float = 120.0
+    # How much combined output is returned (the rest is reported as truncated).
+    run_check_max_output_chars: int = 8000
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -440,7 +440,7 @@
     if (composer) composer.placeholder = 'Message ' + name;
   }
 
-  var openPreview = { att: null, width: 520, boardWidth: 760, threadWidth: 460 };
+  var openPreview = { att: null, width: 520, boardWidth: 760, threadWidth: 460, fileCustom: false, boardCustom: false, threadCustom: false };
 
   function fmtBytes(n) {
     if (typeof n !== 'number' || !n) return '';
@@ -490,7 +490,17 @@
       pane.hidden = false;
       pane.classList.add(mode === 'board' ? 'show-board' : (mode === 'thread' ? 'show-thread' : 'show-file'));
       var width = mode === 'board' ? openPreview.boardWidth : (mode === 'thread' ? openPreview.threadWidth : openPreview.width);
-      pane.style.flexBasis = width + 'px';
+      // Pane share of the workspace: a thread is just replies beside the
+      // channel, so it takes a third; the sheet/board preview is the main
+      // work surface and takes 48%; other inspector views take 67% (the
+      // widescreen layout spec). A hand-dragged width still wins, and the
+      // chat never goes below 320px.
+      var panelWidth = panel ? panel.clientWidth : window.innerWidth;
+      var share = mode === 'board' ? 0.48 : (mode === 'thread' ? 0.43 : 0.67);
+      var custom = mode === 'board' ? openPreview.boardCustom : (mode === 'thread' ? openPreview.threadCustom : openPreview.fileCustom);
+      var desired = custom ? width : Math.round(panelWidth * share);
+      var cap = Math.max(260, panelWidth - 320);
+      pane.style.flexBasis = Math.min(desired, cap) + 'px';
       if (panel) panel.classList.add('side-split');
     } else {
       pane.hidden = true;
@@ -562,11 +572,16 @@
       });
   }
 
-  function pptSlideEl(slide, theme, idx) {
+  function pptSlideEl(slide, theme, idx, deck) {
+    deck = deck || {};
+    var slides = deck.slides || [];
+    var total = slides.length || 1;
+    var n = (idx || 0) + 1;
     var el = document.createElement('div');
     el.className = 'ppt-slide';
     var dark = slide.type === 'title' || slide.type === 'section' || slide.type === 'quote';
     el.style.background = '#' + (dark ? theme.bg : theme.surface);
+    el.style.color = '#' + (dark ? theme.on_bg : theme.ink);
     if (dark) el.classList.add('ppt-dark');
     function mk(tag, cls, txt) {
       var d = document.createElement(tag);
@@ -574,51 +589,84 @@
       if (txt) d.textContent = txt;
       return d;
     }
+    // Same footer as the real .pptx: deck title, slide number, progress rule.
+    function footer() {
+      var f = mk('div', 'ps-foot');
+      f.appendChild(mk('span', 'ps-foot-title', (deck.title || '').slice(0, 70)));
+      f.appendChild(mk('span', 'ps-foot-num', n + ' / ' + total));
+      var track = mk('div', 'ps-progress');
+      track.style.background = '#' + (dark ? theme.bg : theme.card);
+      var fill = mk('div', 'ps-progress-fill');
+      fill.style.width = (100 * n / total) + '%';
+      fill.style.background = '#' + theme.accent;
+      track.appendChild(fill);
+      el.appendChild(f);
+      el.appendChild(track);
+    }
     if (slide.kicker) {
       var k = mk('div', 'ps-kick', slide.kicker);
       k.style.color = '#' + (dark ? theme.accent2 : theme.accent);
       el.appendChild(k);
     }
     if (slide.type === 'quote') {
-      var qs = mk('div', 'ppt-quote');
+      var qm = mk('div', 'ps-quote-mark', '\u201C');
+      qm.style.color = '#' + theme.accent;
+      el.appendChild(qm);
       var pq = mk('div', 'pq', slide.text || slide.title || '');
       pq.style.color = '#' + theme.on_bg;
-      qs.appendChild(pq);
+      el.appendChild(pq);
       if (slide.attribution) {
         var pa = mk('div', 'pa', '— ' + slide.attribution);
         pa.style.color = '#' + theme.accent2;
-        qs.appendChild(pa);
+        el.appendChild(pa);
       }
-      el.appendChild(qs);
+      footer();
       return el;
     }
-    if (slide.type !== 'title' && slide.title) {
-      var t = mk('div', 'ps-title', slide.title);
-      t.style.color = '#' + (dark ? theme.on_bg : theme.ink);
-      el.appendChild(t);
-    }
     if (slide.type === 'title' || slide.type === 'section') {
+      var blob = mk('div', 'ps-blob');
+      blob.style.background = '#' + theme.accent;
+      el.appendChild(blob);
+      if (slide.type === 'section') {
+        var big = mk('div', 'ps-section-num', String(n).padStart(2, '0'));
+        big.style.color = '#' + theme.accent2;
+        el.appendChild(big);
+      }
+      if (slide.kicker) {
+        var k2 = mk('div', 'ps-kick', slide.kicker);
+        k2.style.color = '#' + theme.accent2;
+        el.appendChild(k2);
+      }
+      el.classList.add(slide.type === 'section' ? 'pps-section' : 'pps-title');
+      var title = mk('div', 'ps-hero', slide.title || '');
+      title.style.color = '#' + theme.on_bg;
+      el.appendChild(title);
       var rule = mk('div', 'ps-rule');
       rule.style.background = '#' + theme.accent2;
       el.appendChild(rule);
-      if (slide.type === 'title') {
-        var acc = mk('div', 'ps-accent');
-        acc.style.background = '#' + theme.accent;
-        el.appendChild(acc);
-        var big = mk('div', 'ps-title', slide.title || '');
-        big.style.cssText = 'font-size:clamp(22px,2.8vw,40px);color:#' + theme.on_bg;
-        el.appendChild(big);
-      }
       if (slide.subtitle) {
         var sub = mk('div', 'ps-sub', slide.subtitle);
-        sub.style.cssText = 'font-size:clamp(13px,1.4vw,20px);color:#' + theme.on_bg + ';opacity:.85;line-height:1.35';
+        sub.style.color = '#' + theme.on_bg;
         el.appendChild(sub);
       }
+      footer();
       return el;
+    }
+    // Content head, exactly like the .pptx builder: kicker or THEME · NN.
+    var kickerText = slide.kicker || ((theme.name || '').toUpperCase() + '  ·  ' + String(n).padStart(2, '0'));
+    var kc = mk('div', 'ps-kick', kickerText);
+    kc.style.color = '#' + theme.accent;
+    el.appendChild(kc);
+    if (slide.title) {
+      var t = mk('div', 'ps-title', slide.title);
+      t.style.color = '#' + theme.ink;
+      el.appendChild(t);
     }
     var rule2 = mk('div', 'ps-rule');
     rule2.style.background = '#' + theme.accent;
     el.appendChild(rule2);
+    var body = mk('div', 'ps-body');
+    el.appendChild(body);
     if (slide.type === 'stats' && slide.stats && slide.stats.length) {
       var sg = mk('div', 'ppt-stats');
       sg.style.gridTemplateColumns = 'repeat(' + slide.stats.length + ',1fr)';
@@ -632,7 +680,7 @@
         card.appendChild(mk('div', 'pl', st.label || ''));
         sg.appendChild(card);
       });
-      el.appendChild(sg);
+      body.appendChild(sg);
     } else if (slide.type === 'steps' && slide.steps && slide.steps.length) {
       var sw = mk('div', 'ppt-steps');
       slide.steps.forEach(function (st, i) {
@@ -644,7 +692,7 @@
         if (st.detail) cell.appendChild(mk('div', 'pd', st.detail));
         sw.appendChild(cell);
       });
-      el.appendChild(sw);
+      body.appendChild(sw);
     } else if (slide.type === 'compare' && slide.left) {
       var cmp = mk('div', 'ppt-compare');
       [slide.left, slide.right].forEach(function (side, i) {
@@ -653,15 +701,15 @@
         box.style.borderTopColor = '#' + (i === 0 ? theme.accent : theme.accent2);
         box.appendChild(mk('div', 'pst', side.title || ('Option ' + (i + 1))));
         var items = (side.items || []).map(function (it) { return '✓  ' + it; }).join('\n');
-        var body = mk('div', 'psi', items);
-        body.style.whiteSpace = 'pre-line';
-        box.appendChild(body);
+        var sb = mk('div', 'psi', items);
+        sb.style.whiteSpace = 'pre-line';
+        box.appendChild(sb);
         cmp.appendChild(box);
       });
       var vs = mk('div', 'ppt-vs', 'VS');
       vs.style.background = '#' + theme.ink;
       cmp.appendChild(vs);
-      el.appendChild(cmp);
+      body.appendChild(cmp);
     } else if (slide.type === 'table' && slide.headers && slide.headers.length) {
       var tbl = document.createElement('table');
       tbl.className = 'ppt-table';
@@ -688,22 +736,25 @@
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
-      el.appendChild(tbl);
+      body.appendChild(tbl);
     } else if (slide.points && slide.points.length) {
-      var n = slide.points.length;
-      if (n > 4) {
+      var np = slide.points.length;
+      if (np > 4) {
         // 5-8 points: compact numbered rows, the same layout the built .pptx
         // uses, so a full content slide fits and still reads cleanly.
         var list = mk('div', 'ppt-list');
+        // More rows -> tighter rows: the list always fits above the footer.
+        list.style.setProperty('--rows', String(np));
+        list.style.setProperty('--row-pad', np <= 5 ? '7' : (np <= 6 ? '5' : '3'));
         slide.points.forEach(function (p, i) {
           var row = mk('div', 'ppt-list-row');
           var num = mk('span', 'pln', String(i + 1));
           num.style.background = '#' + theme.accent;
           row.appendChild(num);
-          var body = mk('div', 'plb');
-          body.appendChild(mk('div', 'plh', p.headline || ''));
-          if (p.detail) body.appendChild(mk('div', 'pld', p.detail));
-          row.appendChild(body);
+          var lb = mk('div', 'plb');
+          lb.appendChild(mk('div', 'plh', p.headline || ''));
+          if (p.detail) lb.appendChild(mk('div', 'pld', p.detail));
+          row.appendChild(lb);
           if (p.metric) {
             var met = mk('span', 'plm', p.metric);
             met.style.color = '#' + theme.accent;
@@ -711,30 +762,31 @@
           }
           list.appendChild(row);
         });
-        el.appendChild(list);
+        body.appendChild(list);
       } else {
         var grid = mk('div', 'ppt-cards');
-        grid.style.gridTemplateColumns = n <= 2 ? '1fr' : '1fr 1fr';
+        grid.style.gridTemplateColumns = np <= 2 ? '1fr' : '1fr 1fr';
         slide.points.forEach(function (p) {
           var card = mk('div', 'ppt-card');
           card.style.background = '#' + theme.card;
           card.style.borderLeftColor = '#' + theme.accent;
           if (p.metric) {
-            var met = mk('div', 'pc-metric', p.metric);
-            met.style.color = '#' + theme.accent;
-            card.appendChild(met);
+            var m2 = mk('div', 'pc-metric', p.metric);
+            m2.style.color = '#' + theme.accent;
+            card.appendChild(m2);
           }
           card.appendChild(mk('div', 'pc-head', p.headline || ''));
           if (p.detail) card.appendChild(mk('div', 'pc-detail', p.detail));
           grid.appendChild(card);
         });
-        el.appendChild(grid);
+        body.appendChild(grid);
       }
     } else if (slide.subtitle) {
       var st3 = mk('div', 'ps-sub', slide.subtitle);
-      st3.style.cssText = 'font-size:clamp(13px,1.4vw,19px);color:#' + theme.muted + ';line-height:1.4';
-      el.appendChild(st3);
+      st3.style.color = '#' + theme.muted;
+      body.appendChild(st3);
     }
+    footer();
     return el;
   }
 
@@ -780,11 +832,8 @@
     btns.appendChild(nextBtn);
     nav.appendChild(info);
     nav.appendChild(btns);
-    var notesBox = document.createElement('div');
-    notesBox.className = 'ppt-notes';
     main.appendChild(stage);
     main.appendChild(nav);
-    main.appendChild(notesBox);
     wrap.appendChild(thumbs);
     wrap.appendChild(main);
     bodyEl.appendChild(wrap);
@@ -794,17 +843,11 @@
     function show(i) {
       current = Math.max(0, Math.min(slides.length - 1, i));
       stage.innerHTML = '';
-      stage.appendChild(pptSlideEl(slides[current], theme, current));
+      stage.appendChild(pptSlideEl(slides[current], theme, current, {title: data.title, slides: slides}));
       thumbBtns.forEach(function (b, bi) { b.classList.toggle('active', bi === current); });
       info.textContent = 'Slide ' + (current + 1) + ' of ' + slides.length;
       prevBtn.disabled = current === 0;
       nextBtn.disabled = current === slides.length - 1;
-      var note = slides[current].notes || '';
-      notesBox.innerHTML = '';
-      var b = document.createElement('b');
-      b.textContent = 'Speaker notes: ';
-      notesBox.appendChild(b);
-      notesBox.appendChild(document.createTextNode(note || 'No speaker notes for this slide.'));
     }
     slides.forEach(function (s, i) {
       var btn = document.createElement('button');
@@ -1336,6 +1379,14 @@
         toast(url);
       }
     });
+    // A window shrinking under an open pane must re-clamp it, or the pane
+    // would keep its old width and overlap the channel.
+    window.addEventListener('resize', function () {
+      var pane = $('sidePane');
+      if (!pane || pane.hidden) return;
+      var mode = pane.classList.contains('show-board') ? 'board' : (pane.classList.contains('show-thread') ? 'thread' : 'file');
+      showSidePane(mode);
+    });
     var resizer = $('filePreviewResizer');
     if (resizer) {
       resizer.addEventListener('pointerdown', function (ev2) {
@@ -1344,11 +1395,14 @@
         var startW = pane.getBoundingClientRect().width;
         function move(ev3) {
           var next = Math.round(startW + (startX - ev3.clientX));
-          var maxW = Math.round(window.innerWidth * 0.78);
-          next = Math.max(340, Math.min(maxW, next));
-          if (pane.classList.contains('show-board')) openPreview.boardWidth = next;
-          else if (pane.classList.contains('show-thread')) openPreview.threadWidth = next;
-          else openPreview.width = next;
+          // Leave the channel at least ~320px: the pane may not cover it.
+          var maxW = Math.max(260, Math.round(window.innerWidth - 320));
+          next = Math.max(260, Math.min(maxW, next));
+          // A dragged width is a deliberate choice: it wins over the
+          // 67% / 48% default share from then on.
+          if (pane.classList.contains('show-board')) { openPreview.boardWidth = next; openPreview.boardCustom = true; }
+          else if (pane.classList.contains('show-thread')) { openPreview.threadWidth = next; openPreview.threadCustom = true; }
+          else { openPreview.width = next; openPreview.fileCustom = true; }
           pane.style.flexBasis = next + 'px';
         }
         function up() {
@@ -2918,6 +2972,10 @@
     if ($('computerPanel') && !$('computerPanel').hidden) refreshComputerPanel();
     var container = $('messages');
     if (workBoard.runId) renderWorkBoard(false);
+    // Safety net for the open thread: while any run is active in this
+    // channel, re-fetch its replies, so a missed websocket event cannot
+    // leave an agent's answer invisible until the thread is reopened.
+    if (thread.rootId && Object.keys(state.agentRuns).length) loadThreadReplies();
     if (!container || !Object.keys(state.agentRuns).length) return;
     var now = Date.now();
     Object.keys(state.agentRuns).forEach(function (runId) {
@@ -3419,6 +3477,11 @@
             message_id: data.message_id || null
           });
           if (runStatus === 'failed') toast('Agent run failed — see Activity for details');
+          // A run ending in this channel may have posted a thread reply the
+          // message event raced ahead of: refresh the open thread too.
+          if (thread.rootId && (runStatus === 'succeeded' || runStatus === 'failed' || runStatus === 'cancelled')) {
+            loadThreadReplies();
+          }
         }
         // The bell is a live count of real runs, so refresh it on every event.
         if (notifState.open) loadNotifications();
@@ -7343,37 +7406,69 @@
     list.innerHTML = '';
     var q = ($('dmSearch') ? $('dmSearch').value.trim().toLowerCase() : '');
     var shown = 0;
-    (state.members || []).forEach(function (m) {
-      if (state.me && m.user_id === state.me.user_id) return;
-      var name = state.membersById[m.user_id] || 'Member';
-      if (q && name.toLowerCase().indexOf(q) === -1) return;
+    function addRow(opts) {
+      // opts: {name, roleLabel, available, onPick, color}
+      if (q && opts.name.toLowerCase().indexOf(q) === -1) return;
       shown++;
       var row = document.createElement('button');
       row.type = 'button';
       row.className = 'people-row';
+      if (!opts.available) { row.disabled = true; row.title = opts.roleLabel; }
       var av = document.createElement('span');
       av.className = 'people-av';
-      av.textContent = initials(name);
+      av.textContent = initials(opts.name);
+      if (opts.color) av.style.background = opts.color + '33';
       var info = document.createElement('span');
       info.className = 'people-info';
       var nm = document.createElement('div');
       nm.className = 'people-name';
-      nm.textContent = name;
+      nm.textContent = opts.name;
       var rl = document.createElement('div');
       rl.className = 'people-role';
-      rl.textContent = m.role === 'manager' ? 'Manager' : 'Member';
+      rl.textContent = opts.roleLabel;
       info.appendChild(nm); info.appendChild(rl);
       row.appendChild(av); row.appendChild(info);
-      row.addEventListener('click', function () {
-        API.createDM(state.workspace.id, m.user_id).then(function (conv) {
-          closeDialog('dmBackdrop');
-          return loadConversations().then(function () {
-            openConversation(conv.id, name);
-            toast('Direct message with ' + name);
-          });
-        }).catch(function (err) { toast(err.message); });
-      });
+      if (opts.available) row.addEventListener('click', opts.onPick);
       list.appendChild(row);
+    }
+    (state.members || []).forEach(function (m) {
+      if (state.me && m.user_id === state.me.user_id) return;
+      addRow({
+        name: state.membersById[m.user_id] || 'Member',
+        roleLabel: m.role === 'manager' ? 'Manager' : 'Member',
+        available: true,
+        onPick: function () {
+          API.createDM(state.workspace.id, m.user_id).then(function (conv) {
+            closeDialog('dmBackdrop');
+            return loadConversations().then(function () {
+              openConversation(conv.id, state.membersById[m.user_id] || 'Member');
+              toast('Direct message with ' + (state.membersById[m.user_id] || 'Member'));
+            });
+          }).catch(function (err) { toast(err.message); });
+        }
+      });
+    });
+    // Agents can be messaged personally too: their system user is not a
+    // workspace member, but the backend accepts a DM with a workspace agent.
+    var memberIds = {};
+    (state.members || []).forEach(function (m) { memberIds[String(m.user_id)] = true; });
+    (state.agents || []).forEach(function (a) {
+      if (!a.system_user_id) return;
+      addRow({
+        name: a.name,
+        roleLabel: memberIds[String(a.system_user_id)] ? 'Agent · workspace member' : 'Agent',
+        available: true,
+        color: a.profile_color,
+        onPick: function () {
+          API.createDM(state.workspace.id, a.system_user_id).then(function (conv) {
+            closeDialog('dmBackdrop');
+            return loadConversations().then(function () {
+              openConversation(conv.id, a.name);
+              toast('Direct message with ' + a.name);
+            });
+          }).catch(function (err) { toast(err.message); });
+        }
+      });
     });
     var empty = $('dmEmpty');
     if (empty) empty.hidden = shown > 0;

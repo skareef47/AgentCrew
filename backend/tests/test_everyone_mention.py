@@ -164,8 +164,13 @@ async def test_everyone_open_excel_runs_one_agent_directly(client):
     swarms = await client.get(f"/api/v1/workspaces/{ws['id']}/swarms")
     assert swarms.json() == []
 
-    msgs = await client.get(f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages")
-    files = [a for m in msgs.json() for a in (m.get("attachments") or [])]
+    # The answer (and its generated file) lives in the thread under the tag.
+    msgs = (await client.get(f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages")).json()
+    tagged = next(m for m in msgs if m["body"].startswith("@everyone"))
+    thread = (await client.get(
+        f"/api/v1/workspaces/{ws['id']}/conversations/{channel['id']}/messages/{tagged['id']}/thread"
+    )).json()
+    files = [a for m in thread for a in (m.get("attachments") or [])]
     assert files and files[0]["kind"] == "xlsx", files
 
 

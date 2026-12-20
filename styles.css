@@ -188,7 +188,7 @@ button.side-label .chev{transition:transform .2s;color:#8b93a2}
 .panel.side-split>#channelView,.panel.side-split>#agentView,.panel.side-split>#brainView,.panel.side-split>#calView{flex:1 1 auto;min-width:0}
 /* ONE right-side panel for everything: file preview or agent board, never both */
 .side-pane[hidden]{display:none}
-.side-pane{flex:0 0 520px;max-width:78%;min-width:340px;display:flex;flex-direction:column;min-height:0;border-left:1px solid #eef0f3;background:#fbfbfc;position:relative;animation:boardSlideIn .2s ease}
+.side-pane{flex:0 1 380px;max-width:76%;min-width:280px;display:flex;flex-direction:column;min-height:0;border-left:1px solid #eef0f3;background:#fbfbfc;position:relative;overflow:hidden;animation:boardSlideIn .2s ease}
 .side-pane .file-preview-pane{display:none;flex-direction:column;flex:1;min-height:0}
 .side-pane .work-board{display:none;flex-direction:column;flex:1;min-height:0;width:100%;max-width:none;min-width:0;border-left:0;background:none;animation:none}
 .side-pane.show-file .file-preview-pane{display:flex}
@@ -281,34 +281,46 @@ button.side-label .chev{transition:transform .2s;color:#8b93a2}
 .ppt-thumb .pt-num{position:absolute;left:4px;bottom:3px;font-size:9.5px;font-weight:800;color:#fff;background:rgba(10,14,20,.55);border-radius:4px;padding:1px 4px}
 .ppt-thumb .pt-title{position:absolute;inset:0;padding:6px 6px 14px;font-size:9px;font-weight:700;line-height:1.25;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 .ppt-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
-.ppt-stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:12px;overflow:hidden;border:1px solid #e0e4ec;flex:none}
-.ppt-slide{position:absolute;inset:0;padding:5.5% 6%}
-.ppt-slide .ps-kick{font-size:clamp(7px,.8vw,11px);font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin-bottom:1.5%}
-.ppt-slide .ps-title{font-size:clamp(14px,1.9vw,26px);font-weight:800;line-height:1.15;margin-bottom:2%}
-.ppt-slide .ps-rule{width:64px;height:4px;border-radius:2px;margin-bottom:3%}
-.ppt-slide .ps-accent{position:absolute;top:0;right:0;width:16%;height:16%;border-bottom-left-radius:100%}
+.ppt-stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:12px;overflow:hidden;border:1px solid #e0e4ec;flex:none;container-type:inline-size}
+/* Type and gaps scale with the stage's own width, not the window's: the
+   preview is a small 16:9 canvas whatever the side panel size is. */
+.ppt-stage{--ppt-scale:calc(100cqw / 860)}
+.ppt-slide{position:absolute;inset:0;padding:4.5% 5.5% 5.5%;display:flex;flex-direction:column;overflow:hidden}
+.ps-body{flex:1;min-height:0;margin-top:2%}
+.ps-foot{position:absolute;left:5.5%;right:5.5%;bottom:calc(3.2% + 10px);display:flex;justify-content:space-between;font-size:calc(11 * var(--ppt-scale));opacity:.75}
+.ps-progress{position:absolute;left:5.5%;right:5.5%;bottom:2.6%;height:3px;border-radius:2px;overflow:hidden}
+.ps-progress-fill{height:100%;border-radius:2px}
+.ps-blob{position:absolute;top:-18%;right:-8%;width:34%;aspect-ratio:1;border-radius:50%;opacity:.9}
+.ps-hero{font-size:calc(54 * var(--ppt-scale));font-weight:800;line-height:1.12;letter-spacing:-.01em;max-width:82%}
+.ps-section-num{position:absolute;right:6%;top:8%;font-size:calc(72 * var(--ppt-scale));font-weight:800;line-height:1;opacity:.9}
+.ps-quote-mark{font-size:calc(48 * var(--ppt-scale));font-weight:800;line-height:1;margin-bottom:2%}
+.ps-sub{font-size:calc(20 * var(--ppt-scale));opacity:.85;line-height:1.4}
+.ppt-slide .ps-kick{font-size:calc(12 * var(--ppt-scale));font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin-bottom:1.2%}
+.ppt-slide .ps-title{font-size:calc(28 * var(--ppt-scale));font-weight:800;line-height:1.15;letter-spacing:-.01em}
+.ppt-slide .ps-rule{width:44px;height:3px;border-radius:2px;margin:1.2% 0 2%}
+.ps-accent{position:absolute;top:0;right:0;width:16%;height:16%;border-bottom-left-radius:100%}
 .ppt-cards{display:grid;gap:8px}
 .ppt-card{border-radius:10px;padding:10px 12px;border-left:4px solid}
-.ppt-card .pc-metric{font-size:clamp(14px,1.6vw,22px);font-weight:800;margin-bottom:2px}
-.ppt-card .pc-head{font-size:clamp(11px,1.25vw,16px);font-weight:700;line-height:1.25}
-.ppt-card .pc-detail{font-size:clamp(9px,.95vw,13px);opacity:.75;line-height:1.35;margin-top:3px}
+.ppt-card .pc-metric{font-size:calc(24 * var(--ppt-scale));font-weight:800;margin-bottom:2px}
+.ppt-card .pc-head{font-size:calc(15 * var(--ppt-scale));font-weight:700;line-height:1.25}
+.ppt-card .pc-detail{font-size:calc(12 * var(--ppt-scale));opacity:.75;line-height:1.35;margin-top:3px}
 .ppt-stats{display:grid;gap:8px;height:58%}
 .ppt-stat{border-radius:10px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:8px}
-.ppt-stat .pv{font-size:clamp(18px,2.4vw,34px);font-weight:800}
-.ppt-stat .pl{font-size:clamp(9px,1vw,13px);opacity:.8;margin-top:4px;line-height:1.3}
+.ppt-stat .pv{font-size:calc(34 * var(--ppt-scale));font-weight:800}
+.ppt-stat .pl{font-size:calc(12.5 * var(--ppt-scale));opacity:.8;margin-top:4px;line-height:1.3}
 .ppt-steps{display:flex;gap:8px}
 .ppt-step{flex:1;text-align:center;padding-top:2%}
 .ppt-step .pn{width:34px;height:34px;border-radius:50%;color:#fff;font-weight:800;display:grid;place-items:center;margin:0 auto 8px;font-size:15px}
-.ppt-step .pt2{font-weight:700;font-size:clamp(10px,1.1vw,15px)}
-.ppt-step .pd{font-size:clamp(8px,.9vw,12px);opacity:.75;margin-top:3px;line-height:1.3}
+.ppt-step .pt2{font-weight:700;font-size:calc(14 * var(--ppt-scale))}
+.ppt-step .pd{font-size:calc(11.5 * var(--ppt-scale));opacity:.75;margin-top:3px;line-height:1.3}
 .ppt-compare{display:grid;grid-template-columns:1fr 1fr;gap:10px;position:relative}
 .ppt-side{border-radius:10px;padding:12px;border-top:4px solid}
-.ppt-side .pst{font-weight:800;font-size:clamp(11px,1.3vw,17px);margin-bottom:6px}
-.ppt-side .psi{font-size:clamp(9px,1vw,13.5px);line-height:1.5}
+.ppt-side .pst{font-weight:800;font-size:calc(16 * var(--ppt-scale));margin-bottom:6px}
+.ppt-side .psi{font-size:calc(13 * var(--ppt-scale));line-height:1.5;display:-webkit-box;-webkit-line-clamp:10;-webkit-box-orient:vertical;overflow:hidden}
 .ppt-vs{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:32px;height:32px;border-radius:50%;color:#fff;font-weight:800;font-size:11px;display:grid;place-items:center}
-.ppt-quote .pq{font-size:clamp(16px,2vw,28px);font-style:italic;line-height:1.3}
-.ppt-quote .pa{margin-top:12px;font-weight:700;font-size:clamp(10px,1.1vw,15px)}
-.ppt-table{width:100%;border-collapse:collapse;font-size:clamp(8px,.95vw,13px);border-radius:8px;overflow:hidden}
+.ppt-quote .pq{font-size:calc(30 * var(--ppt-scale));font-style:italic;line-height:1.3}
+.ppt-quote .pa{margin-top:12px;font-weight:700;font-size:calc(16 * var(--ppt-scale))}
+.ppt-table{width:100%;border-collapse:collapse;font-size:calc(13 * var(--ppt-scale));border-radius:8px;overflow:hidden}
 .ppt-table th,.ppt-table td{padding:6px 8px;text-align:left;border-bottom:1px solid rgba(128,128,128,.18)}
 .ppt-nav{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .ppt-nav .pn-info{font-size:12.5px;color:#8b93a2;font-weight:600}
@@ -1770,9 +1782,16 @@ button.side-label .chev{transition:transform .2s;color:#8b93a2}
   .cards-row .action-card{flex-basis:210px}
   .inbox-folders{width:120px;flex-basis:120px}
   .inbox-list-col{width:260px;flex-basis:260px}
+  /* Narrow window: the side pane shrinks with the channel instead of
+     forcing a fixed 520px and overlapping it. */
+  .side-pane{flex-basis:300px;min-width:260px}
 }
 @media (max-width:680px){
   .app{padding:10px;gap:10px}
+  /* Tiny window: the side pane stacks under the channel rather than
+     squeezing messages to nothing. */
+  .panel.side-split{flex-direction:column}
+  .panel.side-split>.side-pane{flex:1 1 auto;max-width:none;width:auto;min-height:220px;border-left:none;border-top:1px solid #eef0f3}
   .sidebar{width:76px;flex-basis:76px;padding:14px 10px 10px;align-items:center}
   .ws-head{flex-direction:column;gap:8px}
   .ws-meta,.ws-sub,.side-section,.user-meta,.signal-bars,.btn-agents span{display:none}
@@ -2084,6 +2103,10 @@ button.side-label .chev{transition:transform .2s;color:#8b93a2}
 .pln{width:20px;height:20px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:10.5px;font-weight:800;color:#fff}
 .plb{min-width:0}
 .plh{font-size:clamp(10px,1.02vw,14px);font-weight:700;line-height:1.3}
+.ppt-slide .plh{font-size:calc(17 * var(--ppt-scale))}
+.ppt-slide .pld{font-size:calc(12.5 * var(--ppt-scale))}
+.ppt-slide .plm{font-size:calc(16 * var(--ppt-scale))}
+.ppt-slide .pln{width:calc(26 * var(--ppt-scale));height:calc(26 * var(--ppt-scale));font-size:calc(12 * var(--ppt-scale))}
 .pld{font-size:clamp(9px,.85vw,12px);opacity:.72;line-height:1.3}
 .plm{font-size:clamp(11px,1.1vw,16px);font-weight:800;white-space:nowrap;margin-left:auto;padding-left:8px}
 /* Any file on the work board: the preview's own rendering on a paper stage,
@@ -2259,3 +2282,83 @@ button.side-label .chev{transition:transform .2s;color:#8b93a2}
 .palette-empty{font-size:12.5px;color:var(--faint);padding:10px 8px}
 .palette-foot{display:flex;gap:14px;font-size:11px;color:var(--faint);padding-top:2px}
 .palette-foot kbd{margin-right:3px}
+
+/* ---- Presentation preview: a faithful mini version of the built .pptx ---- */
+.ps-body{display:flex;flex-direction:column;justify-content:center;padding-bottom:9%}
+.ppt-slide .ppt-list{display:flex;flex-direction:column;gap:calc(10 * var(--ppt-scale));margin:0 auto;width:100%;max-width:88%}
+.ppt-slide .ppt-list[style*='--rows'] .plh{font-size:calc((18 - min(var(--rows), 8) * .9) * var(--ppt-scale));-webkit-line-clamp:1}
+.ppt-slide .ppt-list[style*='--rows'] .pld{font-size:calc((14 - min(var(--rows), 8) * .6) * var(--ppt-scale));-webkit-line-clamp:1}
+.ppt-slide .ppt-list-row{align-items:center;gap:calc(14 * var(--ppt-scale));padding:calc(var(--row-pad, 7) * var(--ppt-scale)) 0;border-bottom:1px solid rgba(128,128,128,.12);overflow:hidden}.ppt-slide .plb{min-width:0;overflow:hidden}.ppt-slide .plh{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.ppt-slide .pld{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ppt-slide .ppt-list-row:last-child{border-bottom:none}
+.ppt-slide .pln{width:calc(28 * var(--ppt-scale));height:calc(28 * var(--ppt-scale));font-size:calc(13 * var(--ppt-scale))}
+.ppt-slide .plh{font-weight:700;line-height:1.25}
+.ppt-slide .pld{opacity:.7;line-height:1.3;margin-top:calc(2 * var(--ppt-scale))}
+.ppt-slide .plm{margin-left:auto;padding-left:calc(10 * var(--ppt-scale));font-weight:800}
+.ps-hero{max-width:80%;margin-top:auto;margin-bottom:auto}
+.ps-rule{margin-top:calc(10 * var(--ppt-scale));margin-bottom:calc(16 * var(--ppt-scale))}
+.ps-sub{max-width:78%}
+.ps-section-num{opacity:.28}
+.ps-quote-mark{opacity:.9;margin-bottom:calc(6 * var(--ppt-scale))}
+.ppt-quote{display:flex;flex-direction:column;justify-content:center;flex:1;min-height:0;padding-left:calc(30 * var(--ppt-scale))}
+.ppt-quote .pq{max-width:82%}
+.ps-blob{opacity:.95}
+
+/* ==========================================================================
+   Widescreen sizing spec (exact region and component sizes)
+   Regions scale with the viewport; inner components keep fixed heights so
+   they never stretch on a large monitor.
+   ========================================================================== */
+:root{
+  --ws-pad:12px;
+  --ws-sidebar:clamp(240px,19vw,340px);
+  --ws-topbar:52px;
+  --ws-headbar:52px;
+  --ws-tabs:36px;
+  --ws-composer:90px;
+  --ws-btn:32px;
+  --ws-avatar:28px;
+}
+@media (min-width:2000px){
+  :root{--ws-pad:14px;--ws-topbar:56px}
+}
+
+/* ---- Regions ---- */
+.app{padding:var(--ws-pad);gap:var(--ws-pad)}
+.sidebar{width:var(--ws-sidebar);flex:0 0 var(--ws-sidebar)}
+.main{min-height:0}
+.topbar{height:var(--ws-topbar);flex:none;padding:0 6px}
+
+/* Two-pane workspace: chat | inspector (33% / 67%), or chat | sheet (52% / 48%).
+   The side pane is the inspector/sheet; its width is set per mode. */
+.panel.side-split{display:flex;flex-direction:row}
+.panel.side-split>#channelView,.panel.side-split>#agentView,.panel.side-split>#brainView,.panel.side-split>#calView{flex:1 1 auto;min-width:0}
+.panel.side-split>.side-pane{flex:0 0 auto}
+
+/* ---- Fixed inner components ---- */
+.panel-head{flex:none}
+.tabs{height:var(--ws-tabs);flex:none;align-items:stretch;gap:26px;padding:0 22px}
+.tab{height:100%;display:flex;align-items:center;padding:0 1px}
+.tab.active::after{height:2px;bottom:0}
+.composer-wrap{min-height:var(--ws-composer);padding:12px}
+.head-icon,.round-btn{width:var(--ws-btn);height:var(--ws-btn)}
+.head-icon{width:var(--ws-btn);height:var(--ws-btn)}
+.brain-btn{height:var(--ws-btn);padding:0 12px}
+.msg-row .user-avatar{width:var(--ws-avatar);height:var(--ws-avatar);flex-basis:var(--ws-avatar);font-size:11px}
+.thread-composer{min-height:var(--ws-composer)}
+
+/* Sidebar buttons and channel rows. */
+.create-row{height:var(--ws-btn)}
+.create-row>*{flex:1;height:100%;display:flex;align-items:center;justify-content:center;gap:8px}
+.sidebar .nav-row,.sidebar .channel-row,.sidebar .conv-row{height:var(--ws-btn);border-radius:8px;display:flex;align-items:center}
+
+/* Agent working card and inspector step cards. */
+.agent-working-card{max-width:320px;min-height:104px;border-radius:12px}
+.work-step{height:38px;align-items:center;padding:0 13px;border-radius:8px}
+.work-step+.work-step{margin-top:8px}
+.work-step-icon{margin-top:0}
+
+/* Title slide: kicker at the top, hero and subtitle grouped under it. */
+.pps-title .ps-hero{margin-top:auto}
+.pps-title .ps-sub{margin-bottom:auto}
+.pps-section .ps-hero{margin-top:auto;margin-bottom:auto}
+.ppt-slide .ps-hero{max-width:84%;line-height:1.1}

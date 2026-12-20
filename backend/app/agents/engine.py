@@ -153,16 +153,17 @@ async def _post_reply(
 ) -> Message | None:
     if not run.post_reply or run.conversation_id is None or agent.system_user_id is None or not text.strip():
         return None
-    # A run started from a thread reply answers inside that thread, so the
-    # channel stays short and the answer sits with the question. A top-level
-    # question's answer stays top-level.
+    # Answers always live in a thread under the message that triggered them:
+    # a thread reply answers in that same thread, and a top-level mention
+    # gets its answer threaded under the original message, so the channel
+    # stays a list of topics instead of being flooded by agent replies.
     parent_id = None
     if run.trigger_message_id is not None:
         trigger = (
             await db.execute(select(Message).where(Message.id == run.trigger_message_id))
         ).scalar_one_or_none()
         if trigger is not None and trigger.conversation_id == run.conversation_id:
-            parent_id = trigger.parent_id
+            parent_id = trigger.parent_id or trigger.id
     message = Message(
         workspace_id=run.workspace_id,
         conversation_id=run.conversation_id,
@@ -647,9 +648,11 @@ async def execute_agent_run(db: AsyncSession, run_id: uuid.UUID) -> AgentRun:
             '"compare" ({"left":{"title","items":[..up to 5 short]}, "right":{...}}), '
             '"table" ({"headers":[...], "rows":[[...]]} — only when tabular data genuinely fits), '
             '"quote" ({"text": "...", "attribution": "..."}). '
-            "Every content slide needs a strong title that states its message, plus a \\u0022takeaway\\u0022 "
-            "(speaker note, 1-2 sentences what to actually say). The deck must be substantive: at least "
+            "Every content slide needs a strong title that states its message. "
+            "The deck must be substantive: at least "
             "one content slide carries 7-8 real points about the topic — never filler or invented figures. "
+            "Vary the slide types (do not repeat the same layout back to back), keep one idea per slide, "
+            "and put every detail that matters on the slide itself — no speaker notes. "
             "Short, punchy, professional English."
         )
     # Diagram / document / board outputs: the model answers with a short

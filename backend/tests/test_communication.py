@@ -150,6 +150,15 @@ async def test_messages_threads_pins_reactions(client):
     assert r.status_code == 201, r.text
     msg = r.json()
     assert msg["body"] == "hello world"
+    # Timestamps are UTC and say so, so a browser in IST (+5:30) renders
+    # them in local time instead of reading UTC as local.
+    assert msg["created_at"].endswith(("Z", "+00:00")), msg["created_at"]
+    from datetime import datetime, timedelta, timezone
+
+    created = datetime.fromisoformat(msg["created_at"].replace("Z", "+00:00"))
+    ist = created.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    assert abs((datetime.now(timezone.utc) - created).total_seconds()) < 120
+    assert ist.utcoffset() == timedelta(hours=5, minutes=30)
 
     empty = await client.post(f"{base}/conversations/{conv}/messages", json={"body": "   "})
     assert empty.status_code == 400
@@ -408,3 +417,55 @@ async def test_websocket_connect_and_typing(client, db_engine):
             await asyncio.wait_for(task, timeout=10)
         except asyncio.TimeoutError:
             task.cancel()
+
+
+async def test_dm_with_an_agent_is_allowed_but_a_stranger_is_not(client, db_engine):
+    """An agent's system user is not a workspace member, yet a personal DM
+    with the agent must work; an unrelated user is still refused."""
+    from tests.test_agents import make_agent
+
+    ws = await make_workspace(client, "Agent DM WS")
+    base = ws_url(ws["id"])
+    agent = await make_agent(client, ws["id"], name="Helper")
+
+    dm = await client.post(f"{base}/conversations/dm", json={"user_id": agent["system_user_id"]})
+    assert dm.status_code == 201, dm.text
+    assert dm.json()["kind"] == "dm"
+
+    stranger = await client.post(
+        f"{base}/conversations/dm", json={"user_id": str(uuid.uuid4())}
+    )
+    assert stranger.status_code == 400, stranger.text
+
+
+async def test_agent_answers_plain_messages_in_its_dm(client):
+    """A 1:1 DM with an agent is a personal chat: no tag needed."""
+    import asyncio
+
+    from app.agents.llm import FakeLLMClient, set_fake_llm_client
+    from tests.test_agents import make_agent, result
+
+    ws = await make_workspace(client, "Agent Chat WS")
+    base = ws_url(ws["id"])
+    agent = await make_agent(client, ws["id"], name="Helper")
+    dm = (await client.post(f"{base}/conversations/dm", json={"user_id": agent["system_user_id"]})).json()
+    set_fake_llm_client(FakeLLMClient([result("Happy to help!")]))
+
+    r = await client.post(
+        f"{base}/conversations/{dm['id']}/messages", json={"body": "hi there"}
+    )
+    assert r.status_code == 201, r.text
+    root_id = r.json()["id"]
+
+    runs = []
+    for _ in range(100):
+        runs = (await client.get(f"/api/v1/workspaces/{ws['id']}/agent-runs")).json()
+        if runs and runs[0]["status"] in ("succeeded", "failed"):
+            break
+        await asyncio.sleep(0.1)
+    assert [x["agent_id"] for x in runs] == [agent["id"]]
+    assert runs[0]["status"] == "succeeded"
+
+    thread = (await client.get(f"{base}/conversations/{dm['id']}/messages/{root_id}/thread")).json()
+    assert [m["body"] for m in thread] == ["Happy to help!"]
+    set_fake_llm_client(None)
